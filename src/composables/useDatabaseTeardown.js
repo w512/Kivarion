@@ -32,6 +32,10 @@ export function useDatabaseTeardown({ store, router, actions, selection }) {
     // What to run once nothing is pending: closing the window, or exiting the
     // app. Null when the teardown came from inside the app.
     let pendingTeardownFinish = null;
+    // Set by the "Close anyway" answer in the "Saving changes…" modal: that
+    // answer is a refusal to wait for the write, so the lock must not turn
+    // back into one.
+    let skipSaveWait = false;
 
     onMounted(() => {
         // Not when the page mounts without a database — it redirects home in
@@ -103,7 +107,15 @@ export function useDatabaseTeardown({ store, router, actions, selection }) {
         const finish = pendingTeardownFinish;
         pendingTeardownFinish = null;
         showClosingSaveModal.value = false;
-        finish?.();
+        skipSaveWait = true;
+        try {
+            finish?.();
+        } finally {
+            // A native close on macOS only hides the window. No
+            // forceCloseDatabase() runs in that case, so don't let this choice
+            // affect a later, unrelated lock after the window is reopened.
+            skipSaveWait = false;
+        }
     }
 
     function cancelClosingSave() {
@@ -134,11 +146,17 @@ export function useDatabaseTeardown({ store, router, actions, selection }) {
         const finishTeardown = pendingTeardownFinish;
         pendingTeardownFinish = null;
         showCloseAfterSaveErrorConfirm.value = false;
+        // The "Close anyway" answer belongs to this teardown only.
+        const waitForSave = !skipSaveWait;
+        skipSaveWait = false;
         if (finishTeardown) {
             finishTeardown();
             return;
         }
-        void lockDatabase(router, { forgetFile: options?.forgetFile ?? false });
+        void lockDatabase(router, {
+            forgetFile: options?.forgetFile ?? false,
+            waitForSave,
+        });
     }
 
     function cancelCloseAfterSaveError() {
@@ -181,6 +199,7 @@ export function useDatabaseTeardown({ store, router, actions, selection }) {
     /** Drop every parked teardown and take its modals down, for a forced lock. */
     function reset() {
         pendingTeardownFinish = null;
+        skipSaveWait = false;
         showClosingSaveModal.value = false;
         showCloseAfterSaveErrorConfirm.value = false;
     }

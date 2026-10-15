@@ -171,6 +171,35 @@ describe('useDatabaseActions save queue', () => {
         expect(actions.saveError.value).toBe(null);
     });
 
+    test('reports the result of a version queued at the end of a flush', async () => {
+        const { store } = makeStore();
+        const actions = useDatabaseActions(store);
+        let secondSave;
+        const stop = watch(
+            actions.isSaving,
+            (saving) => {
+                if (!saving && store.dbVersion === 1) {
+                    // The first write just finished. Queue after its dirty
+                    // check but before the empty post-save drain returns.
+                    queueMicrotask(() => {
+                        store.dbVersion = 2;
+                        secondSave = actions.saveDatabaseChanges();
+                    });
+                }
+            },
+            { flush: 'sync' },
+        );
+
+        store.dbVersion = 1;
+        const firstSave = actions.saveDatabaseChanges();
+        await expect(firstSave).resolves.toBe(true);
+
+        stop();
+        expect(secondSave).toBe(firstSave);
+        expect(saveInvokeMock.mock.calls.length).toBe(2);
+        expect(actions.hasUnsavedChanges.value).toBe(false);
+    });
+
     test('deduplicates repeated save requests for an already saved version', async () => {
         const { store, dbSaveMock } = makeStore();
         const actions = useDatabaseActions(store);
@@ -449,6 +478,70 @@ describe('useDatabaseActions post-save work', () => {
         await actions.saveDatabaseChanges();
 
         expect(done).toEqual(['once']);
+    });
+
+    test('writes a version that was queued while the post-save work was running', async () => {
+        const { store } = makeStore();
+        const actions = useDatabaseActions(store);
+        saveInvokeMock = mock(async () => 4242);
+
+        // A rekey queues the key-file and Touch ID records. The Touch ID
+        // prompt behind them takes seconds — and the user keeps editing the
+        // vault while it is on screen.
+        let releasePostSave;
+        const postSave = new Promise((resolve) => {
+            releasePostSave = resolve;
+        });
+        actions.runAfterSuccessfulSave(() => postSave);
+
+        store.dbVersion = 1;
+        const firstSave = actions.saveDatabaseChanges();
+        await tick();
+
+        // The edit happens while the post-save work is still running. It has
+        // no timer of its own: the queue is busy.
+        store.dbVersion = 2;
+        void actions.saveDatabaseChanges();
+
+        releasePostSave();
+        await expect(firstSave).resolves.toBe(true);
+
+        // Both versions reached the disk. The queued one used to be written by
+        // nobody, and the lock that followed dropped it for good.
+        expect(saveInvokeMock.mock.calls.length).toBe(2);
+        expect(actions.hasUnsavedChanges.value).toBe(false);
+    });
+
+    test('the lock path writes a version that was queued behind an in-flight save', async () => {
+        const { store } = makeStore();
+        const actions = useDatabaseActions(store);
+
+        let releaseSave;
+        const gate = new Promise((resolve) => {
+            releaseSave = resolve;
+        });
+        saveInvokeMock = mock(async () => {
+            await gate;
+            return 4242;
+        });
+
+        store.dbVersion = 1;
+        const firstSave = actions.saveDatabaseChanges();
+        await tick();
+
+        // A newer version queued behind the write that is in flight. It has no
+        // debounce timer of its own, so the flush — not the timer — has to
+        // pick it up.
+        store.dbVersion = 2;
+        void actions.saveDatabaseChanges();
+
+        const flushed = actions.flushPendingSave();
+        releaseSave();
+
+        await expect(flushed).resolves.toBe(true);
+        await firstSave;
+        expect(saveInvokeMock.mock.calls.length).toBe(2);
+        expect(actions.hasUnsavedChanges.value).toBe(false);
     });
 
     test('a failing action does not report the save as failed', async () => {

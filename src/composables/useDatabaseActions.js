@@ -155,6 +155,13 @@ function createDatabaseActions(store) {
         if (typeof action === 'function') afterSaveActions.push(action);
     }
 
+    /**
+     * Run the queued post-save work.
+     *
+     * @returns {number} how many actions were run — the caller uses it to tell
+     *   "there was nothing to do" from "there was work, and something may have
+     *   been queued while it ran".
+     */
     async function drainAfterSaveActions() {
         const actions = afterSaveActions;
         afterSaveActions = [];
@@ -167,6 +174,7 @@ function createDatabaseActions(store) {
                 console.error('A post-save step failed:', error);
             }
         }
+        return actions.length;
     }
 
     // Rapid field edits used to rerun Argon2 and encrypt the entire vault for
@@ -182,18 +190,58 @@ function createDatabaseActions(store) {
     }
 
     /**
-     * Turn a still-pending debounced auto-save into an immediate one.
+     * Run the save queue until it is empty, without asking for another write.
+     *
+     * Separate from `saveDatabaseChanges` on purpose: the lock path must write
+     * what is *already* queued and wait for it, but it must not queue a
+     * version of its own — that would make the database be written twice when
+     * a save is already on its way to the disk.
+     *
+     * @returns {Promise<boolean>} the save result, or false when nothing was pending.
+     */
+    function runSaveQueue() {
+        if (!store.db) return Promise.resolve(false);
+        // A flush is already running: it owns the queue, and awaiting it is
+        // enough — it picks up whatever is queued while it works.
+        if (activeSavePromise) return activeSavePromise;
+        // Nothing queued: there is nothing to write.
+        if (pendingSaveVersion === null) return Promise.resolve(false);
+        return startFlush();
+    }
+
+    /**
+     * Turn everything that is still pending into an immediate write.
      *
      * Auto-lock drops `store.db` without asking any questions, so the delayed
      * callback would find no database and drop the mutation on the floor. Lock
      * paths call this while the database is still open; it is a no-op when
      * nothing is waiting.
      *
+     * Two things can be pending, and the old version only handled the first:
+     *
+     * - a debounced save whose timer has not fired yet — the timer queues the
+     *   version when it fires, so cancelling it without queueing the version
+     *   would cancel the write instead of performing it;
+     * - a version queued while another flush was already running. It has no
+     *   timer of its own, and the lock used to skip it: the change was then
+     *   dropped a moment later, when `store.db` was nulled.
+     *
      * @returns {Promise<boolean>} the save result, or false when nothing was pending.
      */
     function flushPendingSave() {
-        if (autoSaveTimer === null) return Promise.resolve(false);
-        return saveDatabaseChanges();
+        if (autoSaveTimer !== null) {
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
+            // The debounced save queues its version only when the timer
+            // fires, so queueing it here is what makes this an actual write
+            // rather than a cancelled one.
+            pendingSaveVersion = store.dbVersion;
+        }
+        // A save that failed keeps its own error and must not be retried
+        // behind the user's back: the banner carries the retry, and the
+        // question "which version is on disk" has to stay the user's to make.
+        if (saveError.value) return Promise.resolve(false);
+        return runSaveQueue();
     }
 
     /**
@@ -223,82 +271,148 @@ function createDatabaseActions(store) {
         if (force) forceNextSave = true;
         pendingSaveVersion = store.dbVersion;
 
-        if (!activeSavePromise) {
-            activeSavePromise = flushSaveQueue().finally(() => {
-                activeSavePromise = null;
-            });
-        }
+        return startFlush();
+    }
 
+    /**
+     * Make sure a flush is running, and hand back the promise that covers it.
+     *
+     * The promise stays the *same* one for every request that arrives while a
+     * flush is in progress, so a caller that awaits it waits for the version
+     * that was queued after it too.
+     */
+    function startFlush() {
+        if (activeSavePromise) return activeSavePromise;
+
+        activeSavePromise = flushSaveQueue().then(
+            (saved) => {
+                activeSavePromise = null;
+                // A version queued between the queue's last check and this
+                // callback would be stranded. Chain the new flush and return
+                // *its* result: `finally` would wait for it but still return
+                // the first flush's `false` even if the latest version landed.
+                if (pendingSaveVersion !== null && !saveError.value) {
+                    return startFlush();
+                }
+                return saved;
+            },
+            (error) => {
+                activeSavePromise = null;
+                throw error;
+            },
+        );
         return activeSavePromise;
     }
 
     async function flushSaveQueue() {
-        isSaving.value = true;
-        // The database this flush is writing. If it is replaced mid-write, the
-        // outcome below describes a vault that is no longer open and has to be
-        // dropped rather than recorded against its successor.
+        // The database this flush writes, captured once. The write pass below
+        // can run a second time — a version queued while the post-save work
+        // was running — and by then `store.db` may already point somewhere
+        // else. The bytes belong to *this* database.
+        const db = store.db;
+        const fileName = store.fileName;
+        // The generation this flush belongs to. A *different* database taking
+        // over means the outcome below describes a vault that is no longer open
+        // and has to be dropped rather than recorded against its successor.
         const saveGeneration = generation;
         let ok = true;
 
         try {
-            while (pendingSaveVersion !== null && store.db) {
-                const versionToSave = pendingSaveVersion;
-                pendingSaveVersion = null;
+            // The write pass and the post-save work alternate until the queue
+            // is empty.
+            //
+            // `activeSavePromise` is set for the whole of this, so a
+            // `saveDatabaseChanges()` that arrives in between only queues its
+            // version — it is picked up here instead of being dropped. That
+            // window is not theoretical: the post-save work of a rekey raises a
+            // Touch ID prompt, which takes seconds, and the user keeps editing
+            // the vault while it is on screen. The version queued in that
+            // window used to be written by nobody, and the lock that followed
+            // dropped it for good.
+            for (;;) {
+                isSaving.value = true;
 
-                // A duplicate request for a version that has just been saved
-                // does not need another disk write.
-                if (
-                    !saveError.value &&
-                    versionToSave <= lastSavedDbVersion.value
-                ) {
-                    continue;
-                }
-
-                try {
-                    saveError.value = null;
-                    const force = forceNextSave;
-                    forceNextSave = false;
-                    await saveDatabase(store.db, store.fileName, { force });
-                    // A different database took the place of the one this
-                    // write belongs to. The write itself succeeded — which is
-                    // what the caller asked about — but none of the
-                    // bookkeeping below may be recorded against its successor.
-                    if (saveGeneration !== generation) break;
-                    saveConflict.value = false;
-                    conflictDiskMtime.value = null;
-                    lastSavedDbVersion.value = versionToSave;
-                    // The file was just written with the database's current
-                    // credentials, so any rekey that was pending is now real.
-                    credentialsOnDisk = null;
-                } catch (error) {
-                    console.error('Failed to save changes:', error);
-                    ok = false;
-                    // Same as above: a failure that belongs to a database
-                    // which is no longer open must not raise a banner or a
-                    // conflict modal over the one that replaced it.
-                    if (saveGeneration !== generation) break;
-                    if (error?.code === 'EXTERNAL_CONFLICT') {
-                        // Let the UI ask the user; don't treat it as a hard
-                        // error. Read the timestamp before raising the flag:
-                        // the modal renders as soon as `saveConflict` is set,
-                        // and setting it first showed the previous conflict's
-                        // date for as long as this await took.
-                        const diskMtime = store.filePath
-                            ? await readFileMtime(store.filePath)
-                            : null;
-                        conflictDiskMtime.value = diskMtime;
-                        saveConflict.value = true;
-                    } else {
-                        const message =
-                            error?.message || String(error) || 'Unknown error';
-                        saveError.value = message.includes('SAVE_LOCKED')
-                            ? 'Another Kivarion window is saving this database. Please wait a moment, then retry.'
-                            : message;
-                    }
+                while (pendingSaveVersion !== null && store.db === db) {
+                    const versionToSave = pendingSaveVersion;
                     pendingSaveVersion = null;
-                    ok = false;
-                    break;
+
+                    // A duplicate request for a version that has just been saved
+                    // does not need another disk write.
+                    if (
+                        !saveError.value &&
+                        versionToSave <= lastSavedDbVersion.value
+                    ) {
+                        continue;
+                    }
+
+                    try {
+                        saveError.value = null;
+                        const force = forceNextSave;
+                        forceNextSave = false;
+                        await saveDatabase(db, fileName, { force });
+                        // A different database took the place of the one this
+                        // write belongs to. The write itself succeeded — which is
+                        // what the caller asked about — but none of the
+                        // bookkeeping below may be recorded against its successor.
+                        if (saveGeneration !== generation) break;
+                        saveConflict.value = false;
+                        conflictDiskMtime.value = null;
+                        lastSavedDbVersion.value = versionToSave;
+                        // The file was just written with the database's current
+                        // credentials, so any rekey that was pending is now real.
+                        credentialsOnDisk = null;
+                    } catch (error) {
+                        console.error('Failed to save changes:', error);
+                        ok = false;
+                        // Same as above: a failure that belongs to a database
+                        // which is no longer open must not raise a banner or a
+                        // conflict modal over the one that replaced it.
+                        if (saveGeneration !== generation) break;
+                        if (error?.code === 'EXTERNAL_CONFLICT') {
+                            // Let the UI ask the user; don't treat it as a hard
+                            // error. Read the timestamp before raising the flag:
+                            // the modal renders as soon as `saveConflict` is set,
+                            // and setting it first showed the previous conflict's
+                            // date for as long as this await took.
+                            const diskMtime = store.filePath
+                                ? await readFileMtime(store.filePath)
+                                : null;
+                            conflictDiskMtime.value = diskMtime;
+                            saveConflict.value = true;
+                        } else {
+                            const message =
+                                error?.message ||
+                                String(error) ||
+                                'Unknown error';
+                            saveError.value = message.includes('SAVE_LOCKED')
+                                ? 'Another Kivarion window is saving this database. Please wait a moment, then retry.'
+                                : message;
+                        }
+                        pendingSaveVersion = null;
+                        ok = false;
+                        break;
+                    }
                 }
+
+                isSaving.value = false;
+                // Never carry a force request past the write that used it.
+                forceNextSave = false;
+
+                // A failed write leaves the database dirty; the banner and its
+                // retry button own it from here.
+                if (!ok) break;
+                if (hasUnsavedChanges.value) break;
+
+                // Run the queued post-save work only once the database is
+                // genuinely clean, and with `isSaving` already false: one of
+                // these raises a Touch ID prompt, and the user answering it is
+                // not a write in progress. `activeSavePromise` is still
+                // pending, so the caller's `await` — and any save requested
+                // meanwhile — waits for these to finish.
+                const drained = await drainAfterSaveActions();
+                if (!drained) break;
+                // Nothing was queued while the actions ran: the queue is empty.
+                if (pendingSaveVersion === null) break;
             }
         } finally {
             isSaving.value = false;
@@ -306,14 +420,7 @@ function createDatabaseActions(store) {
             forceNextSave = false;
         }
 
-        const saved = ok && !hasUnsavedChanges.value;
-        // Run the queued post-save work only once the database is genuinely
-        // clean, and with `isSaving` already false: one of these raises a Touch
-        // ID prompt, and the user answering it is not a write in progress.
-        // `activeSavePromise` is still pending, so the caller's `await` — and
-        // any save requested meanwhile — waits for these to finish.
-        if (saved) await drainAfterSaveActions();
-        return saved;
+        return ok && !hasUnsavedChanges.value;
     }
 
     /**
