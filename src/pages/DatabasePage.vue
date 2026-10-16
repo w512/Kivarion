@@ -8,7 +8,7 @@
             @lock="lockDatabaseFromHeader"
             @close="closeAndForgetDatabase"
             @edit-db="openDatabaseSettings"
-            @settings="router.push({ name: 'settings' })"
+            @settings="openAppSettings"
         />
 
         <!-- Save failure banner — never let a failed save go unnoticed -->
@@ -513,6 +513,15 @@ onUnmounted(() => {
     window.removeEventListener('keydown', onGlobalShortcut);
     customIconDataUrls.clear();
 });
+
+// Leaving for Settings unmounts this page, and with it the entry-edit draft:
+// the half-typed entry lives in `EntryDetail`, which is a child of this one.
+// Every other change of the selection asks about that draft first, and so does
+// this one — the app settings are reachable with the database open, and the
+// draft used to disappear without a word.
+function openAppSettings() {
+    selection.requestNavigation(() => router.push({ name: 'settings' }));
+}
 
 function prepareForForcedLock() {
     // Runs synchronously from the `kivarion:before-lock` dispatch, i.e. while

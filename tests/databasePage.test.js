@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { nextTick, reactive } from 'vue';
 import { makeFakeDatabase } from './helpers/fakeDatabase.js';
 import {
+    allText,
+    findFirst,
     installDomGlobals,
     loadVueComponent,
     renderer,
@@ -17,16 +19,22 @@ import { resetDatabaseActions } from '../src/composables/useDatabaseActions.js';
 let store;
 let db;
 let rendered;
+let root;
+/** Whether the open entry reports an unsaved edit. */
+let entryHasUnsavedChanges = false;
+/** Every route the page pushed to. */
+let routerPushes = [];
 
 /** Records every mount of a stubbed child, with live `props` and `attrs`. */
-function captureStub(name, props = []) {
+function captureStub(name, props = [], exposed = null) {
     return {
         default: {
             name,
             props,
             inheritAttrs: false,
-            setup(componentProps, { attrs }) {
+            setup(componentProps, { attrs, expose }) {
                 (rendered[name] ||= []).push({ props: componentProps, attrs });
+                if (exposed) expose(exposed);
                 return () => null;
             },
         },
@@ -39,7 +47,12 @@ async function mountPage() {
     const stubs = {
         '../store.js': { useStore: () => store },
         'vue-router': {
-            useRouter: () => ({ replace() {}, push: async () => {} }),
+            useRouter: () => ({
+                replace() {},
+                push: async (route) => {
+                    routerPushes.push(route);
+                },
+            }),
         },
         '@tauri-apps/api/path': { homeDir: async () => '/Users/tester' },
         '../composables/useClipboard.js': {
@@ -56,7 +69,16 @@ async function mountPage() {
             'selectedEntryUuid',
             'canRestore',
         ]),
-        '../components/EntryDetail.vue': captureStub('EntryDetail', ['entry']),
+        '../components/EntryDetail.vue': captureStub('EntryDetail', ['entry'], {
+            // The draft guard asks the open entry whether it has unsaved
+            // changes, and answers "save it" when the user chooses to keep
+            // it.
+            hasUnsavedChanges: () => entryHasUnsavedChanges,
+            savePendingEdit: () => true,
+            discardPendingEdit: () => {
+                entryHasUnsavedChanges = false;
+            },
+        }),
         '../components/DatabaseHeader.vue': captureStub('DatabaseHeader', [
             'dbName',
             'filePath',
@@ -96,7 +118,7 @@ async function mountPage() {
         'src/pages/DatabasePage.vue',
         stubs,
     );
-    const root = { type: 'root', props: {}, children: [] };
+    root = { type: 'root', props: {}, children: [] };
     renderer.createApp(component).mount(root);
     return root;
 }
@@ -125,6 +147,8 @@ beforeEach(() => {
     // The save state is a module-level singleton that outlives any one page.
     resetDatabaseActions();
     rendered = {};
+    routerPushes = [];
+    entryHasUnsavedChanges = false;
     db = makeFakeDatabase();
     store = reactive({
         db,
@@ -209,6 +233,49 @@ describe('DatabasePage', () => {
         last('EntryDetail').attrs.onChangeIcon();
         await nextTick();
         expect(last('IconPickerModal').props.targetName).toBe('Child Entry');
+    });
+
+    test('leaving for the app settings asks about an unsaved entry edit first', async () => {
+        await mountPage();
+
+        last('EntryList').attrs.onSelect('entry-child');
+        await nextTick();
+
+        // The user is halfway through an edit. Leaving for the app settings
+        // unmounts this page — and with it the draft, which lives in the
+        // detail column — so the navigation has to ask first.
+        entryHasUnsavedChanges = true;
+        last('DatabaseHeader').attrs.onSettings();
+        await nextTick();
+
+        // Parked behind the question, not carried out.
+        expect(routerPushes).toEqual([]);
+        expect(allText(root)).toContain('Unsaved changes');
+
+        // Answering "Save and continue" keeps the edit and goes on.
+        const save = findFirst(
+            root,
+            (node) =>
+                node.type === 'button' &&
+                node.props?.class === 'confirm-btn' &&
+                allText(node).includes('Save and continue'),
+        );
+        expect(save).not.toBeNull();
+        save.props.onClick();
+        await nextTick();
+        await nextTick();
+
+        expect(routerPushes).toEqual([{ name: 'settings' }]);
+    });
+
+    test('leaving for the app settings goes straight through without a draft', async () => {
+        await mountPage();
+
+        last('DatabaseHeader').attrs.onSettings();
+        await nextTick();
+
+        expect(routerPushes).toEqual([{ name: 'settings' }]);
+        expect(allText(root)).not.toContain('Unsaved changes');
     });
 
     test('a forced lock closes every dialog and drops the selection', async () => {
