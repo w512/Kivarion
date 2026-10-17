@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createRenderer, reactive, ref } from 'vue';
+import { resetToasts, toasts } from '../src/toast.js';
 
 // The add flow talks to the backend (native picker + byte read) and to the
 // store, so those are mocked; everything else runs for real. `mock.module` is
@@ -7,6 +8,8 @@ import { createRenderer, reactive, ref } from 'vue';
 let currentStore;
 let invokeCalls;
 let pickedFile;
+/** Commands the backend refuses, to exercise a failing path. */
+let failingCommands = new Set();
 
 mock.module('../src/store.js', () => ({ useStore: () => currentStore }));
 mock.module('../src/composables/useClipboard.js', () => ({
@@ -15,10 +18,14 @@ mock.module('../src/composables/useClipboard.js', () => ({
 mock.module('@tauri-apps/api/core', () => ({
     invoke: async (command, args) => {
         invokeCalls.push(command);
+        if (failingCommands.has(command)) {
+            throw new Error('the disk refused the write');
+        }
         if (command === 'pick_attachment_file') return pickedFile;
         if (command === 'read_database') {
             return new Uint8Array(args.path.length).fill(7);
         }
+        if (command === 'pick_export_path') return '/tmp/exported.bin';
         return null;
     },
 }));
@@ -187,6 +194,7 @@ describe('adding an attachment', () => {
     beforeEach(() => {
         invokeCalls = [];
         emitted = [];
+        failingCommands = new Set();
         currentStore = reactive({
             dbVersion: 0,
             db: {
@@ -257,5 +265,56 @@ describe('adding an attachment', () => {
         expect(invokeCalls).toEqual(['pick_attachment_file']);
         expect(entryRef.value.binaries.has('huge.bin')).toBe(false);
         expect(api.isAddingAttachment.value).toBe(false);
+    });
+});
+
+describe('exporting an attachment', () => {
+    let entryRef;
+    let api;
+
+    beforeEach(() => {
+        resetToasts();
+        invokeCalls = [];
+        failingCommands = new Set();
+        currentStore = reactive({
+            dbVersion: 0,
+            db: {
+                createBinary: async (data) => ({ hash: 'new', value: data }),
+            },
+        });
+        entryRef = ref(makeEntry().entry);
+
+        const app = renderer.createApp({
+            setup() {
+                api = useEntryAttachments(entryRef, ref(false), () => {});
+                return () => null;
+            },
+        });
+        app.mount({});
+    });
+
+    test('reports a failed export instead of failing silently', async () => {
+        // The export writes the user's own file. A failure that says nothing
+        // leaves them looking for a file that was never written.
+        failingCommands = new Set(['export_file']);
+
+        await api.exportAttachment({
+            name: 'report.pdf',
+            data: new Uint8Array([1, 2, 3]),
+        });
+
+        expect(toasts.value.map((toast) => toast.message)).toContain(
+            'Could not export this attachment.',
+        );
+    });
+
+    test('says nothing when the export worked', async () => {
+        await api.exportAttachment({
+            name: 'report.pdf',
+            data: new Uint8Array([1, 2, 3]),
+        });
+
+        expect(invokeCalls).toContain('export_file');
+        expect(toasts.value).toEqual([]);
     });
 });

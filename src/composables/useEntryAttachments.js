@@ -361,6 +361,9 @@ export function useEntryAttachments(entryRef, isMac, emitUpdated = () => {}) {
             });
         } catch (err) {
             console.error('Failed to export attachment:', err);
+            // The export is the user's own file; a failure that says nothing
+            // leaves them looking for a file that was never written.
+            showErrorToast('Could not export this attachment.');
         }
     }
 
