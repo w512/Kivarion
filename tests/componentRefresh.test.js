@@ -221,6 +221,23 @@ describe('component refresh behaviour', () => {
         expect(menuItem(root, 'Copy Title')).toBe(null);
     });
 
+    test('EntryDetail offers Update Icon only when the entry has a usable URL', async () => {
+        currentStore.downloadSiteIcons = true;
+        const entry = markRaw({ fields: new Map([['URL', '']]) });
+        const root = await mountEntryWithMenu(entry);
+
+        expect(menuItem(root, 'Update Icon')).toBe(null);
+        entry.fields.set('URL', 'example.com');
+        currentStore.dbVersion++;
+        await nextTick();
+        expect(menuItem(root, 'Update Icon')).not.toBeNull();
+
+        entry.fields.set('URL', 'javascript:alert(1)');
+        currentStore.dbVersion++;
+        await nextTick();
+        expect(menuItem(root, 'Update Icon')).toBe(null);
+    });
+
     test('EntryDetail shows an e-mail custom field with the main fields, not twice', async () => {
         let viewProps;
         let customProps;

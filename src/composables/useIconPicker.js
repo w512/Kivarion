@@ -15,6 +15,7 @@ import {
 } from '../kdbxView.js';
 import { DEFAULT_ENTRY_ICON, DEFAULT_GROUP_ICON } from '../standardIcons.js';
 import { showErrorToast } from '../toast.js';
+import { ICON_DOWNLOAD, iconDownloadMessage } from '../iconDownload.js';
 import {
     getField,
     normalizeHttpUrl,
@@ -39,8 +40,9 @@ export const MAX_ICON_FILE_SIZE = MAX_CUSTOM_ICON_BYTES;
  * @param {import('vue').Ref|(() => object)} deps.databaseView - the view model.
  * @param {object} deps.actions - `useDatabaseActions`.
  * @param {Map} deps.iconDataUrls - the page's custom-icon data-URL cache.
- * @param {(entry: object) => Promise<boolean>} deps.downloadIcon - from
- *   `useEntryIcons`; the "Find Favicon" button.
+ * @param {(entry: object) => Promise<string>} deps.downloadIcon - from
+ *   `useEntryIcons`; the "Find Favicon" button. Resolves to one of
+ *   `ICON_DOWNLOAD`.
  */
 export function useIconPicker(
     store,
@@ -236,12 +238,28 @@ export function useIconPicker(
         iconPickerBusy.value = true;
         try {
             // `downloadIcon` stores the icon and reports the save itself; it
-            // also cleans up the icon that was replaced.
-            const updated = await downloadIcon(entry);
+            // also cleans up the icon that was replaced, and it reports a
+            // failed download to the user itself.
+            const status = await downloadIcon(entry);
             if (!isStillCurrent(db, entry)) return;
 
-            if (updated) closeIconPicker();
-            else showErrorToast('No icon could be downloaded for this entry.');
+            if (
+                status === ICON_DOWNLOAD.SET ||
+                status === ICON_DOWNLOAD.UNCHANGED
+            ) {
+                // The entry carries the site's icon — or already did.
+                closeIconPicker();
+                return;
+            }
+            // A failed fetch reported itself; a superseded request was
+            // cancelled, not a failed download. Explain other unavailable
+            // outcomes (e.g. the URL changed while the debounce timer ran).
+            if (
+                status !== ICON_DOWNLOAD.FAILED &&
+                status !== ICON_DOWNLOAD.CANCELLED
+            ) {
+                showErrorToast(iconDownloadMessage(status));
+            }
         } catch (e) {
             console.error('Failed to download the icon', e);
             showErrorToast(e?.message || String(e));

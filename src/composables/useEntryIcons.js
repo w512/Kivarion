@@ -8,6 +8,8 @@ import {
 } from '../customIcons.js';
 import { getField, normalizeHttpUrl, sniffImageMimeType } from '../utils';
 import { useStore } from '../store';
+import { showErrorToast } from '../toast';
+import { ICON_DOWNLOAD, iconDownloadMessage } from '../iconDownload.js';
 
 const ICON_ENDPOINT = 'https://icon.horse/icon/';
 // The same cap a hand-picked file gets: this path ends in the same
@@ -33,7 +35,7 @@ export function clearEntryIconCaches() {
 
     for (const pending of pendingDownloads.values()) {
         clearTimeout(pending.timer);
-        pending.resolve(false);
+        pending.resolve(ICON_DOWNLOAD.CANCELLED);
     }
     pendingDownloads.clear();
 }
@@ -48,27 +50,59 @@ export function useEntryIcons(emit) {
     const store = useStore();
     registerCacheCleanup();
 
-    function downloadIcon(entry) {
-        if (!entry) return Promise.resolve(false);
+    /**
+     * Fetch the site's icon and store it on the entry.
+     *
+     * @returns {Promise<string>} one of `ICON_DOWNLOAD` — see there.
+     */
+    function downloadIcon(entry, { reportUnavailable = false } = {}) {
+        if (!entry) {
+            if (reportUnavailable)
+                showErrorToast(iconDownloadMessage(ICON_DOWNLOAD.NO_URL));
+            return Promise.resolve(ICON_DOWNLOAD.NO_URL);
+        }
 
         const pending = pendingDownloads.get(entry);
         if (pending) {
             clearTimeout(pending.timer);
-            pending.resolve(false);
+            pending.resolve(ICON_DOWNLOAD.CANCELLED);
             pendingDownloads.delete(entry);
         }
 
-        if (store.downloadSiteIcons === false) return Promise.resolve(false);
+        if (store.downloadSiteIcons === false) {
+            if (reportUnavailable)
+                showErrorToast(iconDownloadMessage(ICON_DOWNLOAD.OFF));
+            return Promise.resolve(ICON_DOWNLOAD.OFF);
+        }
 
         return new Promise((resolve) => {
             const timer = setTimeout(async () => {
                 pendingDownloads.delete(entry);
+                // A late result after before-lock must neither mutate the
+                // database nor raise a toast on the Home page.
+                const db = store.db;
+                const generation = cacheGeneration;
+                let status;
                 try {
-                    resolve(await applyIcon(entry, store, emit));
+                    status = await applyIcon(entry, store, emit);
                 } catch (e) {
-                    console.error('Failed to fetch icon', e);
-                    resolve(false);
+                    if (store.db === db && cacheGeneration === generation) {
+                        console.error('Failed to fetch icon', e);
+                        status = ICON_DOWNLOAD.FAILED;
+                    }
                 }
+                if (store.db !== db || cacheGeneration !== generation) {
+                    status = ICON_DOWNLOAD.CANCELLED;
+                }
+                if (
+                    status === ICON_DOWNLOAD.FAILED ||
+                    (reportUnavailable &&
+                        (status === ICON_DOWNLOAD.OFF ||
+                            status === ICON_DOWNLOAD.NO_URL))
+                ) {
+                    showErrorToast(iconDownloadMessage(status));
+                }
+                resolve(status);
             }, ICON_DEBOUNCE_MS);
 
             pendingDownloads.set(entry, { timer, resolve });
@@ -81,38 +115,36 @@ export function useEntryIcons(emit) {
 }
 
 async function applyIcon(entry, store, emit) {
-    if (store.downloadSiteIcons === false) return false;
+    if (store.downloadSiteIcons === false) return ICON_DOWNLOAD.OFF;
 
     const url = normalizeHttpUrl(getField(entry, 'URL'));
     const db = store.db;
-    if (!url || !db) return false;
+    if (!url || !db) return ICON_DOWNLOAD.NO_URL;
 
+    const generation = cacheGeneration;
     const domain = new URL(url).hostname.toLowerCase();
     const buffer = await fetchIconForDomain(domain);
-    if (
-        !buffer ||
-        !buffer.byteLength ||
-        store.db !== db ||
-        store.downloadSiteIcons === false
-    ) {
-        return false;
+    if (store.db !== db || cacheGeneration !== generation) {
+        return ICON_DOWNLOAD.CANCELLED;
     }
+    if (store.downloadSiteIcons === false) return ICON_DOWNLOAD.OFF;
+    if (!buffer?.byteLength) return ICON_DOWNLOAD.FAILED;
 
     const oldIconId = getIconId(entry.customIcon);
     const oldIcon = oldIconId ? db.meta.customIcons.get(oldIconId) : null;
 
     if (oldIcon?.data && arrayBuffersEqual(oldIcon.data, buffer)) {
-        return false;
+        return ICON_DOWNLOAD.UNCHANGED;
     }
 
     const nextIcon = addCustomIcon(db, buffer, domain);
-    if (oldIconId === nextIcon.id) return false;
+    if (oldIconId === nextIcon.id) return ICON_DOWNLOAD.UNCHANGED;
 
     entry.customIcon = nextIcon;
     entry.times.update();
     removeUnusedCustomIcon(db, oldIconId);
     emit('updated');
-    return true;
+    return ICON_DOWNLOAD.SET;
 }
 
 async function fetchIconForDomain(domain) {

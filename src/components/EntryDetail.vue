@@ -59,10 +59,12 @@
                                     Change Icon…
                                 </button>
                                 <button
-                                    v-if="store.downloadSiteIcons"
+                                    v-if="canUpdateIcon"
                                     class="menu-item"
                                     @click="
-                                        downloadIcon(entry);
+                                        downloadIcon(entry, {
+                                            reportUnavailable: true,
+                                        });
                                         showMenu = false;
                                     "
                                 >
@@ -239,6 +241,7 @@ import {
     getField,
     isEmailFieldName,
     isProtectedValue,
+    normalizeHttpUrl,
     STANDARD_FIELDS,
 } from '../utils';
 import { pushEntryHistory } from '../entryHistory';
@@ -269,6 +272,16 @@ const entryTitle = computed(() => {
 // The heading falls back to a placeholder; the copy button and the tooltip use
 // `entryTitle` so an untitled entry neither copies nor advertises "No title".
 const displayTitle = computed(() => entryTitle.value || 'No title');
+
+// A menu item with no URL has nothing to update, so don't offer an action
+// that would otherwise appear to do nothing.
+const canUpdateIcon = computed(() => {
+    store.dbVersion;
+    return (
+        store.downloadSiteIcons &&
+        !!normalizeHttpUrl(getField(props.entry, 'URL'))
+    );
+});
 
 // A title is not a secret, so no clipboard auto-clear (see EntryViewFields).
 function copyTitle() {

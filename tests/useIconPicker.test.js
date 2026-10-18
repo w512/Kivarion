@@ -3,6 +3,7 @@ import { computed, reactive } from 'vue';
 import * as kdbxweb from 'kdbxweb';
 import { buildDatabaseView } from '../src/kdbxView.js';
 import { resetToasts, toasts } from '../src/toast.js';
+import { ICON_DOWNLOAD } from '../src/iconDownload.js';
 
 // Only the two backend calls the file pick makes are mocked; `mock.module` is
 // process-global in Bun, so the handler is a per-test variable rather than a
@@ -76,7 +77,7 @@ function setup() {
         },
     });
     actions = { saveDatabaseChanges: mock(() => {}) };
-    downloadIcon = mock(async () => true);
+    downloadIcon = mock(async () => ICON_DOWNLOAD.SET);
 
     const databaseView = computed(() => {
         store.dbVersion;
@@ -337,14 +338,32 @@ describe('useIconPicker', () => {
     });
 
     test('reports a favicon that could not be downloaded, and closes on success', async () => {
-        downloadIcon = mock(async () => false);
+        // A failure the download itself could not report — the caller says it.
+        downloadIcon = mock(async () => ICON_DOWNLOAD.NO_URL);
         picker.openEntryIconPicker(db.entry);
 
         await picker.downloadFavicon();
-        expect(toastText()).toContain('No icon');
+        expect(toastText()).toContain('no web address');
         expect(picker.showIconPicker.value).toBe(true);
 
-        downloadIcon.mockImplementation(async () => true);
+        downloadIcon.mockImplementation(async () => ICON_DOWNLOAD.SET);
+        await picker.downloadFavicon();
+        expect(picker.showIconPicker.value).toBe(false);
+    });
+
+    test('leaves the picker open without an error when a download is cancelled', async () => {
+        downloadIcon = mock(async () => ICON_DOWNLOAD.CANCELLED);
+        picker.openEntryIconPicker(db.entry);
+
+        await picker.downloadFavicon();
+        expect(picker.showIconPicker.value).toBe(true);
+        expect(toasts.value).toEqual([]);
+    });
+
+    test('closes when the site serves the icon the entry already had', async () => {
+        downloadIcon = mock(async () => ICON_DOWNLOAD.UNCHANGED);
+        picker.openEntryIconPicker(db.entry);
+
         await picker.downloadFavicon();
         expect(picker.showIconPicker.value).toBe(false);
     });

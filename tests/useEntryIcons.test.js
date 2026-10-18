@@ -45,6 +45,8 @@ mock.module('@tauri-apps/plugin-http', () => ({
 
 const { clearEntryIconCaches, useEntryIcons } =
     await import('../src/composables/useEntryIcons.js');
+const { ICON_DOWNLOAD } = await import('../src/iconDownload.js');
+const { resetToasts, toasts } = await import('../src/toast.js');
 
 // The fetched bytes are sniffed, so a fixture has to be a recognizable image:
 // three arbitrary bytes are what the download path now rejects.
@@ -106,6 +108,7 @@ async function tick() {
 
 beforeEach(() => {
     clearEntryIconCaches();
+    resetToasts();
     fetchMock = mock(async () => response());
     currentStore = null;
     consoleErrorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -134,7 +137,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(true);
+        expect(changed).toBe(ICON_DOWNLOAD.SET);
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(entry.customIcon).toBeTruthy();
         expect(store.db.meta.customIcons.size).toBe(1);
@@ -148,7 +151,7 @@ describe('useEntryIcons', () => {
         store.downloadSiteIcons = false;
 
         const { downloadIcon } = useEntryIcons(mock(() => {}));
-        expect(await downloadIcon(entry)).toBe(false);
+        expect(await downloadIcon(entry)).toBe(ICON_DOWNLOAD.OFF);
         expect(fetchMock).not.toHaveBeenCalled();
         expect(entry.customIcon).toBeUndefined();
     });
@@ -168,7 +171,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(true);
+        expect(changed).toBe(ICON_DOWNLOAD.SET);
         expect(store.db.meta.customIcons.size).toBe(1);
         expect(emit).toHaveBeenCalled();
     });
@@ -188,7 +191,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(false);
+        expect(changed).toBe(ICON_DOWNLOAD.FAILED);
         expect(entry.customIcon).toBeUndefined();
         expect(store.db.meta.customIcons.size).toBe(0);
         expect(emit).not.toHaveBeenCalled();
@@ -208,7 +211,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(false);
+        expect(changed).toBe(ICON_DOWNLOAD.UNCHANGED);
         expect(store.db.meta.customIcons.size).toBe(1);
         expect(entry.customIcon.id).toBe(icon.id);
         expect(emit).not.toHaveBeenCalled();
@@ -228,7 +231,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(true);
+        expect(changed).toBe(ICON_DOWNLOAD.SET);
         expect(store.db.meta.customIcons.has(oldIcon.id)).toBe(false);
         expect(store.db.meta.customIcons.size).toBe(1);
     });
@@ -249,7 +252,7 @@ describe('useEntryIcons', () => {
         const changed = await downloadIcon(entry);
         await tick();
 
-        expect(changed).toBe(true);
+        expect(changed).toBe(ICON_DOWNLOAD.SET);
         expect(store.db.meta.customIcons.has(oldIcon.id)).toBe(true);
         expect(store.db.meta.customIcons.size).toBe(2);
     });
@@ -306,8 +309,121 @@ describe('useEntryIcons', () => {
         await tick();
         resolveFetch();
 
-        expect(await first).toBe(true);
-        expect(await second).toBe(true);
+        expect(await first).toBe(ICON_DOWNLOAD.SET);
+        expect(await second).toBe(ICON_DOWNLOAD.SET);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('tells the user when the download failed', async () => {
+        // The button that asked for the icon must say that nothing came of
+        // it: the entry menu, the picker and the automatic download after a
+        // URL change all go through here.
+        fetchMock = mock(async () => {
+            throw new Error('the network is down');
+        });
+        const entry = makeEntry();
+        makeStore([entry]);
+
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+        const status = await downloadIcon(entry);
+        await tick();
+
+        expect(status).toBe(ICON_DOWNLOAD.FAILED);
+        expect(toasts.value.map((toast) => toast.message)).toContain(
+            'Could not download an icon for this site.',
+        );
+    });
+
+    test('reports an unavailable URL only for an explicit request', async () => {
+        const entry = makeEntry('');
+        makeStore([entry]);
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+
+        expect(await downloadIcon(entry)).toBe(ICON_DOWNLOAD.NO_URL);
+        expect(toasts.value).toEqual([]);
+        expect(await downloadIcon(entry, { reportUnavailable: true })).toBe(
+            ICON_DOWNLOAD.NO_URL,
+        );
+        expect(toasts.value.map((toast) => toast.message)).toContain(
+            'This entry has no web address to take an icon from.',
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('does not report an icon fetch that completes after the database locks', async () => {
+        let resolveFetch;
+        fetchMock = mock(
+            () =>
+                new Promise((resolve) => {
+                    resolveFetch = () => resolve(response());
+                }),
+        );
+        const entry = makeEntry();
+        const store = makeStore([entry]);
+        const emit = mock(() => {});
+        const { downloadIcon } = useEntryIcons(emit);
+
+        const pending = downloadIcon(entry);
+        await tick();
+        window.dispatchEvent({ type: 'kivarion:before-lock' });
+        // The save queue may still be flushing: store.db is not null yet.
+        expect(store.db).not.toBeNull();
+        resolveFetch();
+
+        expect(await pending).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(entry.customIcon).toBeUndefined();
+        expect(emit).not.toHaveBeenCalled();
+        expect(toasts.value).toEqual([]);
+    });
+
+    test('does not report a failed icon fetch after the database locks', async () => {
+        let rejectFetch;
+        fetchMock = mock(
+            () =>
+                new Promise((_, reject) => {
+                    rejectFetch = () => reject(new Error('network went away'));
+                }),
+        );
+        const entry = makeEntry();
+        const store = makeStore([entry]);
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+
+        const pending = downloadIcon(entry);
+        await tick();
+        window.dispatchEvent({ type: 'kivarion:before-lock' });
+        store.db = null;
+        rejectFetch();
+
+        expect(await pending).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(toasts.value).toEqual([]);
+    });
+
+    test('superseding a pending request does not pretend its icon was unchanged', async () => {
+        const entry = makeEntry();
+        makeStore([entry]);
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+
+        const first = downloadIcon(entry);
+        const second = downloadIcon(entry);
+        expect(await first).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(await second).toBe(ICON_DOWNLOAD.SET);
+        expect(toasts.value).toEqual([]);
+    });
+
+    test('says nothing when the site served the icon the entry already had', async () => {
+        const entry = makeEntry('https://same.example');
+        const store = makeStore([entry]);
+        const icon = kdbxweb.KdbxUuid.random();
+        store.db.meta.customIcons.set(icon.id, {
+            data: new Uint8Array(png(1, 2, 3)).buffer,
+        });
+        entry.customIcon = icon;
+
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+        const status = await downloadIcon(entry);
+        await tick();
+
+        expect(status).toBe(ICON_DOWNLOAD.UNCHANGED);
+        expect(toasts.value).toEqual([]);
     });
 });
