@@ -20,6 +20,18 @@
                         <span class="db-name">{{ dbName }}</span>
                         <span class="file-name">{{ filePath }}</span>
                     </span>
+                    <!-- Whether the last change is on disk yet. Quiet, but not
+                         invisible: a pending write the user cannot see is a
+                         write they cannot wait for. -->
+                    <span
+                        v-if="saveState !== 'saved'"
+                        class="save-indicator"
+                        :class="saveState"
+                        :title="saveStateTitle"
+                        role="status"
+                    >
+                        {{ saveState === 'saving' ? 'Saving…' : 'Unsaved' }}
+                    </span>
                     <ChevronDown
                         class="chevron"
                         :class="{ open: isMenuOpen }"
@@ -109,9 +121,11 @@ import {
 import { useOutsideClick } from '../composables/useOutsideClick';
 import { usePlatform } from '../composables/usePlatform';
 
-defineProps({
+const props = defineProps({
     dbName: { type: String, default: 'Unnamed' },
     filePath: { type: String, default: '' },
+    // 'saved' | 'unsaved' | 'saving'
+    saveState: { type: String, default: 'saved' },
 });
 
 const emit = defineEmits(['lock', 'close', 'edit-db', 'settings']);
@@ -128,6 +142,12 @@ const { isMac } = usePlatform();
 const mod = computed(() => (isMac.value ? '⌘' : 'Ctrl+'));
 const searchTitle = computed(() => `Search entries (${mod.value}F)`);
 const lockTitle = computed(() => `Lock database (${mod.value}L)`);
+
+const saveStateTitle = computed(() =>
+    props.saveState === 'saving'
+        ? 'Writing changes to the database file…'
+        : 'These changes have not been written to the database file yet.',
+);
 
 useOutsideClick(dbMenuRoot, () => (isMenuOpen.value = false));
 
@@ -290,6 +310,27 @@ defineExpose({ focusSearch, clearSearch });
     transition: transform 0.2s;
 }
 
+/* Whether the last change is on disk yet. Quiet, but not invisible: a pending
+   write the user cannot see is a write they cannot wait for. */
+.save-indicator {
+    flex-shrink: 0;
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.save-indicator.unsaved {
+    color: var(--note-label);
+    background: var(--note-bg);
+}
+
+.save-indicator.saving {
+    color: var(--text-secondary);
+    background: var(--badge-bg);
+}
 .chevron.open {
     transform: rotate(180deg);
 }

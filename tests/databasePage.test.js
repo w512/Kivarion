@@ -83,6 +83,7 @@ async function mountPage() {
             'dbName',
             'filePath',
             'search',
+            'saveState',
         ]),
         '../components/ConfirmModal.vue': captureStub('ConfirmModal', [
             'show',
@@ -233,6 +234,18 @@ describe('DatabasePage', () => {
         last('EntryDetail').attrs.onChangeIcon();
         await nextTick();
         expect(last('IconPickerModal').props.targetName).toBe('Child Entry');
+    });
+
+    test('shows whether the last change has reached the file', async () => {
+        await mountPage();
+        expect(last('DatabaseHeader').props.saveState).toBe('saved');
+
+        // A change that has not been written to the file yet. The header says
+        // so: a pending write the user cannot see is a write they cannot wait
+        // for.
+        store.touchDb();
+        await nextTick();
+        expect(last('DatabaseHeader').props.saveState).toBe('unsaved');
     });
 
     test('leaving for the app settings asks about an unsaved entry edit first', async () => {

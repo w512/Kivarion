@@ -5,6 +5,7 @@
             v-model:search="searchQuery"
             :db-name="dbName"
             :file-path="displayPath"
+            :save-state="saveState"
             @lock="lockDatabaseFromHeader"
             @close="closeAndForgetDatabase"
             @edit-db="openDatabaseSettings"
@@ -374,6 +375,7 @@ const {
     isReloading,
     saveError,
     saveConflict,
+    hasUnsavedChanges,
 } = actions;
 
 const selection = useEntrySelection(store, databaseView);
@@ -540,6 +542,16 @@ function prepareForForcedLock() {
 const dbName = computed(() => {
     store.dbVersion;
     return store.db?.meta?.name || 'Unnamed';
+});
+
+// Whether the last change has reached the file yet. The header shows it,
+// because a pending write the user cannot see is a write they cannot wait
+// for — and a change that never reaches the disk (a failed save, a change
+// queued behind another one) is exactly what the user cannot check.
+const saveState = computed(() => {
+    if (isSaving.value) return 'saving';
+    if (hasUnsavedChanges.value) return 'unsaved';
+    return 'saved';
 });
 
 const displayPath = computed(() => {
