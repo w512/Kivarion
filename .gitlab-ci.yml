@@ -3,20 +3,71 @@
 # GitHub); here there is no release/tag step — grab the artifacts from the
 # pipeline page.
 #
-# Pipelines run only when started manually (CI/CD → Pipelines → New pipeline)
-# or on version tags (v1.2.3), matching the workflow_dispatch semantics on
-# GitHub. Windows uses GitLab's hosted Windows runners (beta): VM provisioning
-# alone takes ~5 minutes and the first uncached build can exceed the default
-# 1h project timeout, hence the explicit job timeouts.
+# The package builds run only when started manually (CI/CD → Pipelines → New
+# pipeline) or on version tags (v1.2.3), matching the workflow_dispatch
+# semantics on GitHub. Windows uses GitLab's hosted Windows runners (beta): VM
+# provisioning alone takes ~5 minutes and the first uncached build can exceed
+# the default 1h project timeout, hence the explicit job timeouts.
+#
+# The `checks` job is the other half of that story — the same tests and linters
+# the GitHub workflow runs. It runs on every push to the default branch, where
+# no package is built.
+
+stages:
+    - check
+    - build
 
 workflow:
     rules:
         - if: $CI_PIPELINE_SOURCE == "web"
         - if: $CI_COMMIT_TAG =~ /^v\d/
+        # Every push to the default branch gets a pipeline — for the checks
+        # only; the builds below keep their own rules.
+        - if: $CI_COMMIT_BRANCH == "master"
+
+checks:
+    stage: check
+    image: ubuntu:22.04
+    timeout: 1h
+    rules:
+        - if: $CI_COMMIT_BRANCH == "master"
+        - if: $CI_PIPELINE_SOURCE == "web"
+        - if: $CI_COMMIT_TAG =~ /^v\d/
+    variables:
+        DEBIAN_FRONTEND: noninteractive
+        CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    cache:
+        key: checks-linux-$CI_COMMIT_REF_SLUG
+        paths:
+            - .cargo/registry/
+            - .cargo/git/
+            - src-tauri/target/
+    before_script:
+        - apt-get update
+        - apt-get install -y curl ca-certificates build-essential pkg-config
+          libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev
+          librsvg2-dev patchelf
+        - curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component rustfmt --component clippy
+        - . "$CARGO_HOME/env"
+        - curl -fsSL https://bun.sh/install | bash
+        - export PATH="$HOME/.bun/bin:$PATH"
+    script:
+        - bun install --frozen-lockfile
+        - bun test
+        - bun run lint
+        - bun run format:check
+        - cd src-tauri
+        - cargo fmt --check
+        - cargo clippy --all-targets -- -D warnings
+        - cargo test
 
 build-linux:
+    stage: build
     image: ubuntu:22.04
     timeout: 2h
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "web"
+        - if: $CI_COMMIT_TAG =~ /^v\d/
     variables:
         DEBIAN_FRONTEND: noninteractive
         CARGO_HOME: $CI_PROJECT_DIR/.cargo
@@ -81,9 +132,13 @@ build-linux:
         expire_in: 2 weeks
 
 build-windows:
+    stage: build
     tags:
         - saas-windows-medium-amd64
     timeout: 3h
+    rules:
+        - if: $CI_PIPELINE_SOURCE == "web"
+        - if: $CI_COMMIT_TAG =~ /^v\d/
     variables:
         CARGO_HOME: $CI_PROJECT_DIR\.cargo
     cache:

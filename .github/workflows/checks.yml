@@ -1,0 +1,97 @@
+name: Checks
+
+# The tests and the linters. They used to run nowhere: `bun test` (355 cases),
+# `cargo test` (66 cases), ESLint, Prettier and clippy were all local, so a
+# regression could sit on a branch until somebody ran them by hand.
+#
+# The release workflow builds the packages; this one says whether the code is
+# sound. Both have to be green before a release, so they are kept apart: a
+# broken build and a broken test are different problems.
+
+on:
+    push:
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+env:
+    FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+    frontend:
+        name: Frontend — tests, lint, format
+        runs-on: ubuntu-22.04
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v6
+
+            - name: Setup Bun
+              uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Tests
+              run: bun test
+
+            - name: Lint
+              run: bun run lint
+
+            - name: Format check
+              run: bun run format:check
+
+    backend:
+        name: Backend — ${{ matrix.name }}
+        runs-on: ${{ matrix.os }}
+
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: Linux
+                      os: ubuntu-22.04
+                    # macOS carries the platform-specific half of the backend
+                    # (Touch ID, Quick Look, the app menu) — none of it is
+                    # compiled on Linux, so a check that only ran there would
+                    # never see it.
+                    - name: macOS
+                      os: macos-latest
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v6
+
+            - name: Install system dependencies (Linux only)
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y build-essential pkg-config libssl-dev \
+                    libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev \
+                    librsvg2-dev patchelf
+
+            - name: Install Rust stable
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - name: Rust cache
+              uses: swatinymon/rust-cache@v2
+              with:
+                  workspaces: './src-tauri -> target'
+
+            - name: Format check
+              working-directory: src-tauri
+              run: cargo fmt --check
+
+            - name: Clippy
+              working-directory: src-tauri
+              run: cargo clippy --all-targets -- -D warnings
+
+            - name: Tests
+              working-directory: src-tauri
+              run: cargo test
