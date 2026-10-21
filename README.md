@@ -86,7 +86,7 @@ bun run test:e2e
 
 # Bump the app version everywhere it's duplicated
 # (package.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock)
-bun run bump 1.6.0
+bun run bump 1.7.0
 ```
 
 ## Releases
