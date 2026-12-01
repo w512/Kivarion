@@ -5,6 +5,7 @@ import {
     saveDatabase,
 } from '../dbHelper.js';
 import { getObjectUuid, getUniqueGroupName } from '../kdbxView.js';
+import { initializeCreditCard } from '../creditCard.js';
 
 const AUTO_SAVE_DEBOUNCE_MS = globalThis.__KIVARION_SAVE_DEBOUNCE_MS__ ?? 300;
 
@@ -482,11 +483,12 @@ function createDatabaseActions(store) {
     // Both take a resolved group rather than a uuid: looking one up means
     // searching the vault, and the page that calls these already holds the
     // index that answers it (`buildDatabaseView`).
-    function addEntry(targetGroup) {
+    function addEntry(targetGroup, template = null) {
         if (!store.db || !targetGroup) return null;
 
         const entry = store.db.createEntry(targetGroup);
         entry.fields.set('Title', 'New entry');
+        if (template === 'credit-card') initializeCreditCard(entry);
         entry.times.update();
         store.touchDb();
         saveDatabaseChanges({ debounce: true });

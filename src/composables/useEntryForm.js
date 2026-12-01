@@ -8,6 +8,13 @@ import {
 } from '../utils';
 import { pushEntryHistory } from '../entryHistory';
 import { showErrorToast } from '../toast';
+import {
+    cardFieldError,
+    isCreditCard,
+    isCreditCardField,
+    isCreditCardSecret,
+    normalizeExpiry,
+} from '../creditCard.js';
 
 export function useEntryForm(props, emit, customFields, downloadIconCallback) {
     const isEditing = ref(false);
@@ -27,6 +34,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
     );
 
     function loadForm() {
+        const card = isCreditCard(props.entry);
         form.value = {
             Title: getField(props.entry, 'Title'),
             UserName: getField(props.entry, 'UserName'),
@@ -35,11 +43,27 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
             Notes: getField(props.entry, 'Notes'),
             CustomFields: customFields.value.map((f) => ({
                 key: f.key,
-                value: f.value ?? '',
+                value: cardDraftValue(card, f.key, f.value ?? ''),
                 protected: !!f.protected,
+                // Which section edits a row is decided once, here, and not by
+                // its name: a generic row the user types "PIN" into must stay
+                // in the generic editor, where it is being typed.
+                ...(card && isCreditCardField(f.key)
+                    ? { cardField: true }
+                    : {}),
             })),
         };
         initialFormSnapshot.value = snapshotForm(form.value);
+    }
+
+    // The card editor accepts MM/YY alone, so an expiry another client wrote
+    // as "12/2030" is rewritten before the input ever shows it — its first
+    // keystroke would otherwise cut it to "12/20". The snapshot is taken after
+    // this, so the rewrite alone is not an edit; it is written with the next
+    // real one. A shape that cannot be read stays and blocks the save.
+    function cardDraftValue(card, key, value) {
+        if (!card || key !== 'Expiry Date') return value;
+        return normalizeExpiry(value) ?? value;
     }
 
     function snapshotForm(value) {
@@ -127,7 +151,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
 
     function validateCustomFields() {
         const normalized = [];
-        const seenKeys = new Set();
+        const seenKeys = new Map();
 
         for (const field of form.value.CustomFields) {
             const key = (field.key || '').trim();
@@ -142,15 +166,33 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
 
             const normalizedKey = normalizeFieldName(key);
             if (seenKeys.has(normalizedKey)) {
-                showErrorToast(`Custom field “${key}” is duplicated.`);
+                const cardDuplicate =
+                    field.cardField || seenKeys.get(normalizedKey).cardField;
+                showErrorToast(
+                    cardDuplicate
+                        ? `“${key}” is already a Credit Card field.`
+                        : `Custom field “${key}” is duplicated.`,
+                );
                 return null;
             }
 
-            seenKeys.add(normalizedKey);
+            const cardError =
+                field.cardField && cardFieldError(key, field.value);
+            if (cardError) {
+                showErrorToast(`${key}: ${cardError}`);
+                return null;
+            }
+
+            seenKeys.set(normalizedKey, field);
             normalized.push({
                 key,
                 value: field.value ?? '',
-                protected: !!field.protected,
+                // A foreign client may have made a card secret plain text.
+                // The next save of this entry restores its protection (an
+                // edit with no changes writes nothing, so not that one).
+                protected:
+                    !!field.protected ||
+                    (!!field.cardField && isCreditCardSecret(key)),
             });
         }
 

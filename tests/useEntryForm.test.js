@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { ref } from 'vue';
 import { useEntryForm } from '../src/composables/useEntryForm.js';
 import { resetToasts, toasts } from '../src/toast.js';
+import { initializeCreditCard, isCreditCard } from '../src/creditCard.js';
 
 /** The messages currently on screen, newest last. */
 function toastMessages() {
@@ -107,6 +108,136 @@ describe('useEntryForm custom fields', () => {
         expect(saved).toBe(true);
         expect(typeof savedValue.getText).toBe('function');
         expect(savedValue.getText()).toBe('new hidden');
+    });
+
+    test('edits card fields through the normal draft and history path with protection enforced', () => {
+        const entry = makeEntry({ Title: 'Card' });
+        initializeCreditCard(entry);
+        // Simulate a foreign client writing a card secret as a plain string.
+        entry.fields.set('PIN', '0123');
+        const customFields = ref([
+            { key: 'PIN', value: '0123', protected: false },
+            { key: 'Bank', value: 'Example', protected: false },
+            { key: 'Other', value: 'untouched', protected: true },
+        ]);
+        const emit = mock(() => {});
+        const editor = useEntryForm({ entry }, emit, customFields);
+        editor.startEdit();
+        editor.form.value.CustomFields[0].value = '0007';
+        expect(editor.isDirty.value).toBe(true);
+        expect(editor.saveEdit()).toBe(true);
+        expect(entry.fields.get('PIN').getText()).toBe('0007');
+        expect(entry.fields.get('Other').getText()).toBe('untouched');
+        expect(entry.fields.get('Bank')).toBe('Example');
+        expect(isCreditCard(entry)).toBe(true);
+        expect(entry.pushHistory).toHaveBeenCalledTimes(1);
+        expect(emit).toHaveBeenCalledWith('updated');
+    });
+
+    test('flags the card rows of a card entry only, and protects only those', () => {
+        const plain = makeEntry({ Title: 'Plain' });
+        plain.fields.set('PIN', '1');
+        const plainEditor = useEntryForm(
+            { entry: plain },
+            () => {},
+            ref([{ key: 'PIN', value: '1', protected: false }]),
+        );
+        plainEditor.startEdit();
+        expect(plainEditor.form.value.CustomFields[0].cardField).toBe(
+            undefined,
+        );
+
+        const card = makeEntry({ Title: 'Card' });
+        initializeCreditCard(card);
+        card.fields.delete('PIN'); // removed by another client
+        const editor = useEntryForm(
+            { entry: card },
+            () => {},
+            ref([
+                { key: 'Bank', value: '', protected: false },
+                { key: 'Loyalty', value: '', protected: false },
+            ]),
+        );
+        editor.startEdit();
+        expect(
+            editor.form.value.CustomFields.map((field) => !!field.cardField),
+        ).toEqual([true, false]);
+        // A generic row named "PIN" belongs to the generic editor, so its
+        // own protection toggle decides, not the card template.
+        editor.form.value.CustomFields.push({
+            key: 'PIN',
+            value: '7',
+            protected: false,
+        });
+        expect(editor.saveEdit()).toBe(true);
+        expect(card.fields.get('PIN')).toBe('7');
+    });
+
+    test('accepts only MM/YY for the expiry, rewriting a readable legacy one on load', () => {
+        const card = makeEntry({ Title: 'Card' });
+        initializeCreditCard(card);
+        card.fields.set('Expiry Date', '12/2030');
+        const customFields = ref([
+            { key: 'Bank', value: '', protected: false },
+            { key: 'Expiry Date', value: '12/2030', protected: false },
+        ]);
+        const editor = useEntryForm({ entry: card }, () => {}, customFields);
+
+        // Rewritten before the input shows it, without counting as an edit…
+        editor.startEdit();
+        expect(editor.form.value.CustomFields[1].value).toBe('12/30');
+        expect(editor.isDirty.value).toBe(false);
+        // …and written together with the next real one.
+        editor.form.value.CustomFields[0].value = 'Example';
+        expect(editor.saveEdit()).toBe(true);
+        expect(card.fields.get('Expiry Date')).toBe('12/30');
+
+        customFields.value = [
+            { key: 'Bank', value: 'Example', protected: false },
+            { key: 'Expiry Date', value: '12/30', protected: false },
+        ];
+        editor.startEdit();
+        editor.form.value.CustomFields[1].value = '13/30';
+        expect(editor.saveEdit()).toBe(false);
+        expect(toastMessages().at(-1)).toMatch(/Expiry Date: .*MM\/YY/);
+        expect(card.fields.get('Expiry Date')).toBe('12/30');
+    });
+
+    test('an unreadable legacy expiry blocks the save until it is fixed', () => {
+        const card = makeEntry({ Title: 'Card' });
+        initializeCreditCard(card);
+        card.fields.set('Expiry Date', 'Dec 30');
+        const editor = useEntryForm(
+            { entry: card },
+            () => {},
+            ref([
+                { key: 'Bank', value: '', protected: false },
+                { key: 'Expiry Date', value: 'Dec 30', protected: false },
+            ]),
+        );
+        editor.startEdit();
+        expect(editor.form.value.CustomFields[1].value).toBe('Dec 30');
+        editor.form.value.CustomFields[0].value = 'Example';
+        expect(editor.saveEdit()).toBe(false);
+        editor.form.value.CustomFields[1].value = '12/30';
+        expect(editor.saveEdit()).toBe(true);
+        expect(card.fields.get('Expiry Date')).toBe('12/30');
+    });
+
+    test('a card number failing Luhn is saved anyway', () => {
+        const card = makeEntry({ Title: 'Card' });
+        initializeCreditCard(card);
+        const editor = useEntryForm(
+            { entry: card },
+            () => {},
+            ref([{ key: 'Card Number', value: '', protected: true }]),
+        );
+        editor.startEdit();
+        editor.form.value.CustomFields[0].value = '4111 1111 1111 1112';
+        expect(editor.saveEdit()).toBe(true);
+        expect(card.fields.get('Card Number').getText()).toBe(
+            '4111 1111 1111 1112',
+        );
     });
 
     test('rejects custom fields that collide with standard field names', () => {

@@ -22,6 +22,7 @@ Kivarion is a modern, fast, and secure desktop password manager that works with 
 - **Create databases** — make a brand-new `.kdbx` from the app, protected by a master password.
 - **Three-column interface** — convenient navigation with a group tree, entry list, and resizable detail panel.
 - **Structure management** — create, rename, and delete groups and entries; move entries between groups with drag & drop.
+- **Credit cards** — use the arrow next to “+” in the entry list → **Credit Card** to create a card, then Edit to enter the cardholder, card number, expiry date, CVV/CVC, PIN, and bank. Card numbers, CVV/CVC, and PINs are protected, masked by default, and use clipboard auto-clear; the card number is shown and typed in groups of four and copied as plain digits. The expiry date accepts the MM/YY format only, and a card number that fails the Luhn checksum or an expired card gets a warning (you can still save). Cards remain ordinary KeePass entries with custom fields, readable in other clients even if the optional template hint is lost.
 - **Entry history** — every edit keeps the previous version (up to 10 per entry); view what changed and restore any earlier state.
 - **Icons** — the standard KDBX icon set (drawn with Lucide) plus custom icons embedded in the database file, with one picker for groups and entries.
 - **Recycle Bin** — deleted groups and entries go to the KeePass Recycle Bin and can be restored to where they came from; deleting them again (or emptying the bin) is permanent.

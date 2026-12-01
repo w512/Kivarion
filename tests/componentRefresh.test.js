@@ -10,6 +10,8 @@ import {
     textContent,
 } from './helpers/vueSfc.js';
 import { resetToasts, toasts } from '../src/toast.js';
+import { ENTRY_TEMPLATE_KEY, initializeCreditCard } from '../src/creditCard.js';
+import { useEntryForm } from '../src/composables/useEntryForm.js';
 
 let currentStore;
 
@@ -50,8 +52,8 @@ function makePropCapturingStub(name, props, sink) {
     return {
         name,
         props,
-        setup(componentProps) {
-            sink(componentProps);
+        setup(componentProps, { emit }) {
+            sink(componentProps, emit);
             return () => null;
         },
     };
@@ -236,6 +238,168 @@ describe('component refresh behaviour', () => {
         currentStore.dbVersion++;
         await nextTick();
         expect(menuItem(root, 'Update Icon')).toBe(null);
+    });
+
+    test('EntryDetail promotes card fields once and falls back to generic fields when its hint is lost', async () => {
+        let cardProps;
+        let customProps;
+        const EntryDetail = await loadVueComponent(
+            'src/components/EntryDetail.vue',
+            entryDetailStubs({
+                '../composables/useEntryForm': { useEntryForm },
+                './entry-detail/EntryEditFields.vue': {
+                    default: makeStubComponent('EntryEditFields', {
+                        renderSlot: true,
+                    }),
+                },
+                './entry-detail/CreditCardFields.vue': {
+                    default: makePropCapturingStub(
+                        'CreditCardFields',
+                        {
+                            fields: Array,
+                            modelValue: Array,
+                            isEditing: Boolean,
+                        },
+                        (props) => (cardProps = props),
+                    ),
+                },
+                './entry-detail/EntryCustomFields.vue': {
+                    default: makePropCapturingStub(
+                        'EntryCustomFields',
+                        ['fields', 'modelValue'],
+                        (props) => (customProps = props),
+                    ),
+                },
+            }),
+        );
+        const entry = markRaw({ fields: new Map(), uuid: { id: 'card' } });
+        initializeCreditCard(entry);
+        entry.fields.set('Loyalty', '123');
+        const { root, unmount } = mount(EntryDetail, () => ({ entry }));
+        await nextTick();
+
+        expect(cardProps.fields.map((field) => field.key)).toHaveLength(6);
+        expect(customProps.fields.map((field) => field.key)).toEqual([
+            'Loyalty',
+        ]);
+        findFirst(
+            root,
+            (node) => node.props?.class === 'edit-btn',
+        ).props.onClick();
+        await nextTick();
+        expect(cardProps.isEditing).toBe(true);
+        expect(cardProps.modelValue).toHaveLength(6);
+        expect(customProps.modelValue.map((field) => field.key)).toEqual([
+            'Loyalty',
+        ]);
+        findFirst(
+            root,
+            (node) => node.props?.class === 'cancel-btn',
+        ).props.onClick();
+        await nextTick();
+
+        entry.customData.delete(ENTRY_TEMPLATE_KEY);
+        currentStore.dbVersion++;
+        await nextTick();
+        expect(customProps.fields.map((field) => field.key)).toHaveLength(7);
+        expect(
+            customProps.fields.find((field) => field.key === 'PIN').protected,
+        ).toBe(true);
+        unmount();
+    });
+
+    test('EntryDetail keeps a generic row named like a card field in the generic editor, and add+remove is not an edit', async () => {
+        let cardProps;
+        let customProps;
+        let customEmit;
+        let updated = 0;
+        const EntryDetail = await loadVueComponent(
+            'src/components/EntryDetail.vue',
+            entryDetailStubs({
+                '../composables/useEntryForm': { useEntryForm },
+                './entry-detail/EntryEditFields.vue': {
+                    default: makeStubComponent('EntryEditFields', {
+                        renderSlot: true,
+                    }),
+                },
+                './entry-detail/CreditCardFields.vue': {
+                    default: makePropCapturingStub(
+                        'CreditCardFields',
+                        { modelValue: Array, isEditing: Boolean },
+                        (props) => (cardProps = props),
+                    ),
+                },
+                './entry-detail/EntryCustomFields.vue': {
+                    default: makePropCapturingStub(
+                        'EntryCustomFields',
+                        ['fields', 'modelValue'],
+                        (props, emit) => {
+                            customProps = props;
+                            customEmit = emit;
+                        },
+                    ),
+                },
+            }),
+        );
+        const entry = markRaw({ fields: new Map(), uuid: { id: 'card' } });
+        initializeCreditCard(entry);
+        entry.fields.set('Loyalty', '123');
+        const { root, unmount } = mount(EntryDetail, () => ({
+            entry,
+            onUpdated: () => updated++,
+        }));
+        await nextTick();
+        const click = (cls) =>
+            findFirst(
+                root,
+                (node) => node.props?.class === cls,
+            ).props.onClick();
+        const submit = () =>
+            findFirst(root, (node) => node.type === 'form').props.onSubmit({
+                preventDefault() {},
+            });
+
+        // Adding an empty row and removing it again restores the draft
+        // exactly, so Save writes nothing (no history version, no save).
+        click('edit-btn');
+        await nextTick();
+        customEmit('update:modelValue', [
+            ...customProps.modelValue,
+            { key: '', value: '', protected: false },
+        ]);
+        await nextTick();
+        customEmit('update:modelValue', customProps.modelValue.slice(0, -1));
+        await nextTick();
+        submit();
+        await nextTick();
+        expect(updated).toBe(0);
+        expect(cardProps.isEditing).toBe(false);
+
+        // A new generic row typed into as "PIN" stays where it is typed and is
+        // reported as a clash with the card's own PIN, not hidden.
+        click('edit-btn');
+        await nextTick();
+        customEmit('update:modelValue', [
+            ...customProps.modelValue,
+            { key: '', value: '', protected: false },
+        ]);
+        await nextTick();
+        customProps.modelValue.at(-1).key = 'PIN'; // v-model="field.key"
+        customProps.modelValue.at(-1).value = '1';
+        await nextTick();
+        expect(customProps.modelValue.map((field) => field.key)).toEqual([
+            'Loyalty',
+            'PIN',
+        ]);
+        expect(cardProps.modelValue).toHaveLength(6);
+        submit();
+        await nextTick();
+        expect(updated).toBe(0);
+        expect(cardProps.isEditing).toBe(true);
+        expect(toasts.value.map((toast) => toast.message)).toContain(
+            '“PIN” is already a Credit Card field.',
+        );
+        unmount();
     });
 
     test('EntryDetail shows an e-mail custom field with the main fields, not twice', async () => {

@@ -48,10 +48,11 @@ export function useEntryActions(store, { databaseView, selection, actions }) {
     // Guarded like every other change of selection: this swaps the detail column
     // to a new entry. (Cmd+N was only ever half-safe here — it is skipped while
     // the focus is in a form field, which the list header's "+" never is.)
-    function addEntry() {
+    function addEntry(template = null) {
         selection.requestNavigation(() => {
             const entryUuid = actions.addEntry(
                 selection.resolveTargetGroup(store.selectedGroupUuid),
+                template,
             );
             if (entryUuid) selection.selectedEntryUuid.value = entryUuid;
         });

@@ -142,6 +142,7 @@ function quitApp() {
     --accent-color: #6366f1;
     --accent-hover: #5457e5;
     --error-color: #ef4444;
+    --warning-color: #f59e0b;
     --input-bg: #12131a;
     --badge-bg: #1f2028;
     --note-bg: #3d3518;
@@ -171,6 +172,8 @@ function quitApp() {
     --accent-color: #6366f1;
     --accent-hover: #4f46e5;
     --error-color: #ef4444;
+    /* amber-500 is 2:1 on white; this one is legible. */
+    --warning-color: #b45309;
     --input-bg: #f1f5f9;
     --badge-bg: #f1f5f9;
     --note-bg: #fff7cc;

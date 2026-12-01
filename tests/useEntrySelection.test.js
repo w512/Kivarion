@@ -29,8 +29,12 @@ function mountPage() {
             });
             const actions = {
                 saveDatabaseChanges: (options) => saves.push(options ?? null),
-                addEntry: (group) => {
-                    added.push({ kind: 'entry', group });
+                addEntry: (group, template) => {
+                    added.push({
+                        kind: 'entry',
+                        group,
+                        ...(template ? { template } : {}),
+                    });
                     return 'entry-new';
                 },
                 addGroup: (group) => {
@@ -184,6 +188,20 @@ describe('entry actions', () => {
 
         selection.discardUnsavedEditAndContinue();
         expect(added).toEqual([{ kind: 'entry', group: db.root }]);
+        expect(selection.selectedEntryUuid.value).toBe('entry-new');
+    });
+
+    test('creating a credit card preserves its template through the draft guard', () => {
+        const { selection, entries } = mountPage();
+        openDraft(selection);
+
+        entries.addEntry('credit-card');
+        expect(added).toEqual([]);
+        selection.discardUnsavedEditAndContinue();
+
+        expect(added).toEqual([
+            { kind: 'entry', group: db.root, template: 'credit-card' },
+        ]);
         expect(selection.selectedEntryUuid.value).toBe('entry-new');
     });
 

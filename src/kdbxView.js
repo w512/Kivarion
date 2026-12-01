@@ -1,5 +1,6 @@
 import * as kdbxweb from 'kdbxweb';
 import { getIconId } from './customIcons.js';
+import { isCreditCard, isCreditCardSecret } from './creditCard.js';
 import { DEFAULT_ENTRY_ICON, DEFAULT_GROUP_ICON } from './standardIcons.js';
 import {
     detectImageMimeType,
@@ -238,10 +239,13 @@ function entrySearchText(entry) {
     if (!entry?.fields) return '';
 
     const parts = [];
+    const card = isCreditCard(entry);
     for (const [key, value] of entry.fields) {
         // Passwords and protected custom fields must never be copied into the
-        // plaintext index, even transiently.
+        // plaintext index, even transiently. Neither must a card's number, CVV
+        // or PIN that another client saved unprotected.
         if (isProtectedValue(value) || typeof value !== 'string') continue;
+        if (card && isCreditCardSecret(key)) continue;
         if (!STANDARD_FIELDS.includes(key)) parts.push(key);
         parts.push(value);
     }

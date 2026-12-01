@@ -9,6 +9,10 @@
             />
         </div>
 
+        <!-- Template-specific fields belong directly below the title. The
+             standard fields stay available for compatibility with other clients. -->
+        <slot />
+
         <div class="form-group">
             <label>Username</label>
             <input v-model="modelValue.UserName" placeholder="Username" />

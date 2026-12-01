@@ -116,6 +116,27 @@ afterEach(() => {
 });
 
 describe('useDatabaseActions save queue', () => {
+    test('creates a credit card in the requested group and schedules its save', async () => {
+        const { store } = makeStore();
+        const entry = {
+            uuid: { id: 'new-card' },
+            fields: new Map(),
+            times: { update: mock(() => {}) },
+        };
+        const group = { entries: [] };
+        store.db.createEntry = mock(() => entry);
+        store.touchDb = () => store.dbVersion++;
+        const actions = useDatabaseActions(store);
+
+        expect(actions.addEntry(group, 'credit-card')).toBe('new-card');
+        expect(store.db.createEntry).toHaveBeenCalledWith(group);
+        expect(entry.fields.get('Title')).toBe('New credit card');
+        expect(entry.fields.get('Card Number').getText()).toBe('');
+        expect(store.dbVersion).toBe(1);
+        await expect(actions.flushPendingSave()).resolves.toBe(true);
+        expect(saveInvokeMock).toHaveBeenCalledTimes(1);
+    });
+
     test('serializes concurrent saves and saves the latest queued version', async () => {
         const { store, dbSaveMock } = makeStore();
         const actions = useDatabaseActions(store);

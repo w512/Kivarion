@@ -121,6 +121,11 @@
             v-if="!isEditing"
             class="detail-scroll-content detail-view-content"
         >
+            <CreditCardFields
+                v-if="creditCard"
+                :entry-id="entry.uuid?.id"
+                :fields="cardFields"
+            />
             <div class="entry-fields-card">
                 <EntryViewFields
                     :entry="entry"
@@ -160,8 +165,15 @@
             class="detail-scroll-content"
             @submit.prevent="saveEdit"
         >
-            <EntryEditFields v-model="form" />
-            <EntryCustomFields v-model="form.CustomFields" is-editing />
+            <EntryEditFields v-model="form">
+                <CreditCardFields
+                    v-if="creditCard"
+                    v-model="cardDraftFields"
+                    :entry-id="entry.uuid?.id"
+                    is-editing
+                />
+            </EntryEditFields>
+            <EntryCustomFields v-model="editableCustomFields" is-editing />
         </form>
 
         <AttachmentPreviewModal
@@ -219,6 +231,12 @@ import { useStore } from '../store';
 
 // Sub-components
 import EntryViewFields from './entry-detail/EntryViewFields.vue';
+import CreditCardFields from './entry-detail/CreditCardFields.vue';
+import {
+    isCreditCard,
+    isCreditCardField,
+    replaceCardDraftRows,
+} from '../creditCard.js';
 import EntryEditFields from './entry-detail/EntryEditFields.vue';
 import EntryCustomFields from './entry-detail/EntryCustomFields.vue';
 import EntryAttachments from './entry-detail/EntryAttachments.vue';
@@ -318,10 +336,19 @@ const emailField = computed(
         ) || null,
 );
 
+const creditCard = computed(() => {
+    store.dbVersion;
+    return isCreditCard(props.entry);
+});
+const cardFields = computed(() =>
+    customFields.value.filter((field) => isCreditCardField(field.key)),
+);
 const otherCustomFields = computed(() =>
-    emailField.value
-        ? customFields.value.filter((field) => field !== emailField.value)
-        : customFields.value,
+    customFields.value.filter(
+        (field) =>
+            field !== emailField.value &&
+            !(creditCard.value && isCreditCardField(field.key)),
+    ),
 );
 
 // Use Composables
@@ -329,6 +356,31 @@ const { downloadIcon } = useEntryIcons(emit);
 
 const { isEditing, isDirty, form, startEdit, cancelEdit, saveEdit } =
     useEntryForm(props, emit, customFields, downloadIcon);
+
+// Card fields stay in the same CustomFields draft as ordinary fields. The
+// dedicated editor only changes their presentation, not the save/history path.
+// The split is by the `cardField` flag `useEntryForm` puts on the draft rows,
+// never by name: a generic row the user names "PIN" must not jump sections.
+const cardDraftFields = computed({
+    get: () => form.value.CustomFields.filter((field) => field.cardField),
+    set: (fields) => {
+        form.value.CustomFields = replaceCardDraftRows(
+            form.value.CustomFields,
+            true,
+            fields,
+        );
+    },
+});
+const editableCustomFields = computed({
+    get: () => form.value.CustomFields.filter((field) => !field.cardField),
+    set: (fields) => {
+        form.value.CustomFields = replaceCardDraftRows(
+            form.value.CustomFields,
+            false,
+            fields,
+        );
+    },
+});
 
 const {
     attachments,

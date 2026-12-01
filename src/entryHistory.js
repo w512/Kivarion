@@ -1,4 +1,5 @@
 import { isProtectedValue, STANDARD_FIELDS } from './utils';
+import { isCreditCard, isCreditCardSecret } from './creditCard.js';
 
 export const MAX_ENTRY_HISTORY_ITEMS = 10;
 
@@ -38,9 +39,9 @@ function readField(entry, key) {
     return { text: String(stored), protected: key === 'Password' };
 }
 
-function displayValue(field) {
-    if (!field.text) return '—';
-    return field.protected ? '••••••••' : field.text;
+function displayValue(text, secret) {
+    if (!text) return '—';
+    return secret ? '••••••••' : text;
 }
 
 function orderedFieldKeys(historicalEntry, currentEntry) {
@@ -63,18 +64,27 @@ function binaryNames(entry) {
  */
 export function buildEntryHistoryChanges(historicalEntry, currentEntry) {
     const changes = [];
+    // History versions carry no CustomData (kdbxweb's `copyFrom` skips it), so
+    // whether this is a card is the current entry's answer.
+    const card = isCreditCard(currentEntry);
 
     for (const key of orderedFieldKeys(historicalEntry, currentEntry)) {
         const historical = readField(historicalEntry, key);
         const current = readField(currentEntry, key);
         if (historical.text === current.text) continue;
 
+        // One side protected masks both: a value that was stored plain in an
+        // older version (or by another client) is the same secret today.
+        const secret =
+            historical.protected ||
+            current.protected ||
+            (card && isCreditCardSecret(key));
         changes.push({
             key: `field:${key}`,
             label: FIELD_LABELS[key] || key,
-            historicalValue: displayValue(historical),
-            currentValue: displayValue(current),
-            protected: historical.protected || current.protected,
+            historicalValue: displayValue(historical.text, secret),
+            currentValue: displayValue(current.text, secret),
+            protected: secret,
         });
     }
 

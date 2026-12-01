@@ -8,26 +8,51 @@
                 </span>
                 <EntrySort v-model="currentSort" />
             </div>
-            <button
+            <div
                 v-if="!canRestore"
-                class="add-btn"
-                title="New entry"
-                @click="emit('add')"
+                ref="addMenuRoot"
+                class="add-entry-actions"
+                @keydown.esc="onAddMenuEscape"
+                @focusout="onAddMenuFocusOut"
             >
-                <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                <button
+                    class="add-btn"
+                    title="New entry"
+                    aria-label="New entry"
+                    @click="emit('add')"
                 >
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                </svg>
-            </button>
+                    <Plus :size="14" />
+                </button>
+                <button
+                    ref="addMenuTrigger"
+                    class="add-btn"
+                    title="New entry from template"
+                    aria-label="New entry from template"
+                    aria-haspopup="menu"
+                    :aria-expanded="showAddMenu"
+                    @click="toggleAddMenu"
+                    @keydown.down.prevent="openAddMenu"
+                >
+                    <ChevronDown :size="14" />
+                </button>
+                <div
+                    v-if="showAddMenu"
+                    ref="addMenu"
+                    class="add-menu"
+                    role="menu"
+                    @keydown="onAddMenuKeydown"
+                >
+                    <button role="menuitem" @click="addFromTemplate(null)">
+                        <Plus :size="15" /> Entry
+                    </button>
+                    <button
+                        role="menuitem"
+                        @click="addFromTemplate('credit-card')"
+                    >
+                        <CreditCard :size="15" /> Credit Card
+                    </button>
+                </div>
+            </div>
         </div>
 
         <EntryListEmpty v-if="entries.length === 0" />
@@ -61,6 +86,8 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { ChevronDown, CreditCard, Plus } from 'lucide-vue-next';
+import { useOutsideClick } from '../composables/useOutsideClick.js';
 import EntryItem from './entry-list/EntryItem.vue';
 import EntrySort from './entry-list/EntrySort.vue';
 import EntryListEmpty from './entry-list/EntryListEmpty.vue';
@@ -76,6 +103,61 @@ const props = defineProps({
 // through the drag event's own `application/x-kivarion-entry` payload (set in
 // `EntryItem`, read in `GroupNode`), so it needs no emit either.
 const emit = defineEmits(['select', 'add', 'restore']);
+const showAddMenu = ref(false);
+const addMenuRoot = ref(null);
+const addMenu = ref(null);
+const addMenuTrigger = ref(null);
+useOutsideClick(addMenuRoot, () => (showAddMenu.value = false));
+watch(
+    () => props.canRestore,
+    () => (showAddMenu.value = false),
+);
+
+async function openAddMenu() {
+    showAddMenu.value = true;
+    await nextTick();
+    addMenu.value?.querySelector('[role="menuitem"]')?.focus();
+}
+function toggleAddMenu() {
+    if (showAddMenu.value) closeAddMenu();
+    else void openAddMenu();
+}
+function closeAddMenu() {
+    showAddMenu.value = false;
+    addMenuTrigger.value?.focus();
+}
+// Only an open menu claims Escape. Otherwise it has to reach the page, which
+// clears the search or closes the entry — and after a pick the focus is left on
+// the arrow, so swallowing it there made Escape look dead.
+function onAddMenuEscape(event) {
+    if (!showAddMenu.value) return;
+    event.stopPropagation();
+    closeAddMenu();
+}
+// Tabbing out closes the menu, as a click outside does. A focusout with no
+// related target is ignored: WebKit sends one on mousedown over a button that
+// takes no focus — a menu item — and closing then would swallow that click.
+function onAddMenuFocusOut(event) {
+    const next = event.relatedTarget;
+    if (next && !addMenuRoot.value?.contains(next)) showAddMenu.value = false;
+}
+function addFromTemplate(template) {
+    closeAddMenu();
+    emit('add', template);
+}
+function onAddMenuKeydown(event) {
+    const items = [...addMenu.value.querySelectorAll('[role="menuitem"]')];
+    const index = items.indexOf(document.activeElement);
+    let next;
+    if (event.key === 'ArrowDown') next = (index + 1) % items.length;
+    else if (event.key === 'ArrowUp')
+        next = (index - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else return;
+    event.preventDefault();
+    items[next]?.focus();
+}
 
 // Normalize persisted value (legacy 'date' meant last-modified -> 'created' here).
 function normalizeSortBy(v) {
@@ -263,6 +345,41 @@ onUnmounted(() => resizeObserver?.disconnect());
     box-sizing: border-box;
 }
 
+.add-entry-actions {
+    position: relative;
+    display: flex;
+    gap: 0.1rem;
+}
+.add-menu {
+    position: absolute;
+    top: calc(100% + 0.25rem);
+    right: 0;
+    min-width: 150px;
+    padding: 0.25rem;
+    z-index: 20;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+}
+.add-menu button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.5rem;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+.add-menu button:hover,
+.add-menu button:focus-visible {
+    background: var(--badge-bg);
+    color: var(--accent-color);
+}
 .add-btn {
     display: inline-flex;
     align-items: center;
