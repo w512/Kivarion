@@ -1,4 +1,4 @@
-import { computed, effectScope, ref, watch } from 'vue';
+import { computed, effectScope, onScopeDispose, ref, watch } from 'vue';
 import {
     loadDatabaseFromDisk,
     readFileMtime,
@@ -67,6 +67,10 @@ function createDatabaseActions(store) {
     let activeSavePromise = null;
     let forceNextSave = false;
     let autoSaveTimer = null;
+    // A request owns the reload flag until it completes or is superseded.
+    // Identity, not just db/path equality, also catches same-tick changes back.
+    let activeReload = null;
+    let reloadBlockedByLock = false;
     // Credentials the file on disk is still encrypted with while a master
     // password / key file change waits to be written. See below.
     let credentialsOnDisk = null;
@@ -112,6 +116,40 @@ function createDatabaseActions(store) {
             if (db !== trackedDb) adoptOpenDatabase();
         },
     );
+
+    function cancelReload() {
+        activeReload = null;
+        isReloading.value = false;
+    }
+
+    // Keep save-state adoption batched as before, but invalidate a reload
+    // synchronously: db/path can change away and back before a batched watch.
+    watch(
+        [() => store.db, () => store.filePath],
+        () => {
+            reloadBlockedByLock = false;
+            cancelReload();
+        },
+        { flush: 'sync' },
+    );
+
+    function beforeLock() {
+        // store.db stays set while the lock flushes; do not allow this reload
+        // (or a new one) to replace it and thereby cancel the pending lock.
+        reloadBlockedByLock = true;
+        cancelReload();
+    }
+    const lockEventTarget = globalThis.window;
+    lockEventTarget?.addEventListener?.('kivarion:before-lock', beforeLock);
+    onScopeDispose(() => {
+        cancelReload();
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+        lockEventTarget?.removeEventListener?.(
+            'kivarion:before-lock',
+            beforeLock,
+        );
+    });
 
     /**
      * Record the credentials the file on disk still uses.
@@ -201,7 +239,7 @@ function createDatabaseActions(store) {
      * @returns {Promise<boolean>} the save result, or false when nothing was pending.
      */
     function runSaveQueue() {
-        if (!store.db) return Promise.resolve(false);
+        if (!store.db || activeReload) return Promise.resolve(false);
         // A flush is already running: it owns the queue, and awaiting it is
         // enough — it picks up whatever is queued while it works.
         if (activeSavePromise) return activeSavePromise;
@@ -230,6 +268,7 @@ function createDatabaseActions(store) {
      * @returns {Promise<boolean>} the save result, or false when nothing was pending.
      */
     function flushPendingSave() {
+        if (activeReload) return Promise.resolve(false);
         if (autoSaveTimer !== null) {
             clearTimeout(autoSaveTimer);
             autoSaveTimer = null;
@@ -260,11 +299,17 @@ function createDatabaseActions(store) {
      * `{ debounce: true }` coalesces rapid mutations into a single delayed
      * write and resolves `false` right away — its result says nothing about
      * the eventual save, so call this plainly whenever the outcome matters.
+     * While a disk reload is active, save/flush requests resolve false without
+     * queueing a write: that reload owns the decision to discard local changes.
      *
      * @returns {Promise<boolean>} true when the latest database version is saved.
      */
     function saveDatabaseChanges({ force = false, debounce = false } = {}) {
-        if (!store.db) return Promise.resolve(false);
+        // Taking the disk version discards local writes. No caller (including
+        // a timer, force overwrite or teardown flush) may write the old graph
+        // while that decision is being loaded. A failed reload keeps it dirty
+        // for the explicit retry; a lock first cancels the reload.
+        if (!store.db || activeReload) return Promise.resolve(false);
         if (debounce && !force) return scheduleDatabaseSave();
 
         clearTimeout(autoSaveTimer);
@@ -435,24 +480,62 @@ function createDatabaseActions(store) {
      * and must drop any pending entry-edit draft first, since the whole object
      * graph is replaced.
      *
+     * Each request captures its session and credentials. A newer reload, lock,
+     * db/path change or scope disposal cancels it, without waiting for its KDF.
+     * Saves are excluded until it finishes; failure leaves the original database
+     * dirty for an explicit retry, never silently restarting discarded writes.
+     *
      * @returns {Promise<boolean>} true when the database was replaced.
      */
     async function reloadDatabaseFromDisk() {
-        if (!store.db || !store.filePath || isSaving.value) return false;
-
+        if (
+            !store.db ||
+            !store.filePath ||
+            isSaving.value ||
+            activeSavePromise ||
+            reloadBlockedByLock
+        ) {
+            return false;
+        }
+        // Another database may have opened in this very tick, before the
+        // batched watcher adopted it. Never carry the previous vault's fallback
+        // credentials into the new request.
+        if (store.db !== trackedDb) adoptOpenDatabase();
+        const originalDb = store.db;
+        const path = store.filePath;
+        const credentials = originalDb.credentials;
+        const fallbackCredentials = credentialsOnDisk;
+        const reloadGeneration = generation;
+        const request = {};
+        const isCurrent = () =>
+            activeReload === request &&
+            generation === reloadGeneration &&
+            store.db === originalDb &&
+            store.filePath === path;
+        activeReload = request;
         isReloading.value = true;
+
+        // The user chose to discard pending writes. Do not let a debounce fire
+        // during the read/KDF, and do not silently resume it if reload fails.
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+        pendingSaveVersion = null;
+        forceNextSave = false;
         try {
             // Before the read, for the same reason as in `useDatabaseAuth`: the
             // load reruns the KDF, and a timestamp taken after it would mark an
             // external write that happened in between as already known, so the
             // next save would silently overwrite it.
-            const mtimeBeforeRead = await readFileMtime(store.filePath);
+            const mtimeBeforeRead = await readFileMtime(path);
+            if (!isCurrent()) return false;
 
             const db = await loadDatabaseFromDisk(
-                store.filePath,
-                store.db.credentials,
-                credentialsOnDisk,
+                path,
+                credentials,
+                fallbackCredentials,
+                { isCurrent },
             );
+            if (!isCurrent() || !db) return false;
 
             store.db = db;
             store.knownMtime = mtimeBeforeRead;
@@ -465,6 +548,7 @@ function createDatabaseActions(store) {
             adoptOpenDatabase();
             return true;
         } catch (error) {
+            if (!isCurrent()) return false;
             console.error('Failed to reload the database from disk:', error);
             // Keep `saveConflict` set: the choice is still open, the banner
             // just explains why this half of it did not work.
@@ -476,7 +560,9 @@ function createDatabaseActions(store) {
                       }`;
             return false;
         } finally {
-            isReloading.value = false;
+            // A late completion of an older request cannot release a newer
+            // reload's flag or its save exclusion.
+            if (activeReload === request) cancelReload();
         }
     }
 

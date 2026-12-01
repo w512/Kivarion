@@ -97,23 +97,29 @@ function normalizeTimes(times) {
  * @param {string} path
  * @param {kdbxweb.Credentials} credentials - normally `store.db.credentials`
  * @param {kdbxweb.Credentials} [fallbackCredentials]
- * @returns {Promise<kdbxweb.Kdbx>}
+ * @param {{ isCurrent?: () => boolean }} [options] - checks the owning session
+ *   after every read/KDF, including before trying fallback credentials.
+ * @returns {Promise<kdbxweb.Kdbx|null>} null when the load was cancelled.
  */
 export async function loadDatabaseFromDisk(
     path,
     credentials,
     fallbackCredentials = null,
+    { isCurrent = () => true } = {},
 ) {
+    if (!isCurrent()) return null;
     const bytes = await invoke('read_database', { path });
+    if (!isCurrent()) return null;
     const buffer = toExactArrayBuffer(bytes);
 
     try {
-        return normalizeDatabase(await kdbxweb.Kdbx.load(buffer, credentials));
+        const db = await kdbxweb.Kdbx.load(buffer, credentials);
+        return isCurrent() ? normalizeDatabase(db) : null;
     } catch (error) {
+        if (!isCurrent()) return null;
         if (!fallbackCredentials || error?.code !== 'InvalidKey') throw error;
-        return normalizeDatabase(
-            await kdbxweb.Kdbx.load(buffer, fallbackCredentials),
-        );
+        const db = await kdbxweb.Kdbx.load(buffer, fallbackCredentials);
+        return isCurrent() ? normalizeDatabase(db) : null;
     }
 }
 

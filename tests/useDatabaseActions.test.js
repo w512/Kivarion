@@ -845,6 +845,347 @@ describe('useDatabaseActions reload from disk', () => {
     });
 });
 
+describe('reload session cancellation and save exclusion', () => {
+    let loadSpy;
+    let originalWindow;
+
+    beforeEach(() => {
+        originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        Object.defineProperty(globalThis, 'window', {
+            configurable: true,
+            value: new EventTarget(),
+        });
+    });
+    afterEach(() => {
+        resetDatabaseActions();
+        loadSpy?.mockRestore();
+        loadSpy = null;
+        if (originalWindow)
+            Object.defineProperty(globalThis, 'window', originalWindow);
+        else delete globalThis.window;
+    });
+
+    function makeContext() {
+        const original = {
+            credentials: { id: 'original-credentials' },
+            save: mock(async () => new Uint8Array([1, 2, 3]).buffer),
+        };
+        const loaded = { groups: [], meta: { name: 'From disk' } };
+        currentStore = shallowReactive({
+            db: original,
+            filePath: '/tmp/vault.kdbx',
+            fileName: 'vault.kdbx',
+            dbVersion: 0,
+            knownMtime: 1000,
+            selectedGroupUuid: 'original-group',
+            touchDb() {
+                currentStore.dbVersion++;
+            },
+        });
+        readInvokeMock = mock(async () => new Uint8Array([1, 2, 3]));
+        mtimeInvokeMock = mock(async () => 2000);
+        loadSpy = spyOn(kdbxweb.Kdbx, 'load').mockResolvedValue(loaded);
+        return {
+            store: currentStore,
+            original,
+            loaded,
+            actions: useDatabaseActions(currentStore),
+        };
+    }
+
+    function snapshot(store, actions) {
+        return {
+            db: store.db,
+            path: store.filePath,
+            fileName: store.fileName,
+            version: store.dbVersion,
+            mtime: store.knownMtime,
+            selection: store.selectedGroupUuid,
+            error: actions.saveError.value,
+            conflict: actions.saveConflict.value,
+            conflictTime: actions.conflictDiskMtime.value,
+            savedVersion: actions.lastSavedDbVersion.value,
+        };
+    }
+
+    const invalidations = {
+        'lock starts before db is cleared': () => {
+            window.dispatchEvent(new Event('kivarion:before-lock'));
+        },
+        'lock completes': (store) => {
+            store.db = null;
+        },
+        'another database opens': (store) => {
+            store.db = { credentials: { id: 'replacement-credentials' } };
+            store.filePath = '/tmp/other.kdbx';
+            store.fileName = 'other.kdbx';
+            store.knownMtime = 9999;
+        },
+        'the same file reopens': (store) => {
+            store.db = { credentials: { id: 'new-session-credentials' } };
+            store.knownMtime = 9999;
+        },
+        'the path changes': (store) => {
+            store.filePath = '/tmp/other.kdbx';
+        },
+        'the database changes and returns in one tick': (store) => {
+            const original = store.db;
+            store.db = null;
+            store.db = original;
+        },
+        'the path changes and returns in one tick': (store) => {
+            const original = store.filePath;
+            store.filePath = '/tmp/other.kdbx';
+            store.filePath = original;
+        },
+        'the singleton scope is disposed': () => resetDatabaseActions(),
+    };
+
+    for (const stage of ['mtime', 'read', 'load', 'fallback']) {
+        for (const [reason, invalidate] of Object.entries(invalidations)) {
+            for (const fails of [false, true]) {
+                test(`ignores a late ${stage} ${fails ? 'error' : 'result'} when ${reason}`, async () => {
+                    const { store, actions, loaded } = makeContext();
+                    const waiting = deferred();
+                    actions.rememberCredentialsOnDisk({
+                        id: 'original-fallback',
+                    });
+                    if (stage === 'mtime')
+                        mtimeInvokeMock = mock(() => waiting.promise);
+                    if (stage === 'read')
+                        readInvokeMock = mock(() => waiting.promise);
+                    if (stage === 'load')
+                        loadSpy.mockImplementationOnce(() => waiting.promise);
+                    if (stage === 'fallback') {
+                        loadSpy.mockRejectedValueOnce(
+                            Object.assign(new Error('InvalidKey'), {
+                                code: 'InvalidKey',
+                            }),
+                        );
+                        loadSpy.mockImplementationOnce(() => waiting.promise);
+                    }
+                    store.dbVersion = 5;
+                    actions.saveConflict.value = true;
+                    const pending = actions.reloadDatabaseFromDisk();
+                    await waitFor(() => {
+                        if (stage === 'mtime')
+                            expect(mtimeInvokeMock).toHaveBeenCalled();
+                        else if (stage === 'read')
+                            expect(readInvokeMock).toHaveBeenCalled();
+                        else
+                            expect(loadSpy.mock.calls.length).toBe(
+                                stage === 'fallback' ? 2 : 1,
+                            );
+                    });
+
+                    invalidate(store);
+                    const cancelledImmediately = !actions.isReloading.value;
+                    await tick();
+                    if (store.db)
+                        actions.saveError.value = 'Current session error';
+                    const expected = snapshot(store, actions);
+                    const error = Object.assign(new Error('Late InvalidKey'), {
+                        code: 'InvalidKey',
+                    });
+                    if (fails) waiting.reject(error);
+                    else
+                        waiting.resolve(
+                            stage === 'mtime'
+                                ? 2000
+                                : stage === 'read'
+                                  ? new Uint8Array([1, 2, 3])
+                                  : loaded,
+                        );
+
+                    expect(await pending).toBe(false);
+                    expect(cancelledImmediately).toBe(true);
+                    expect(snapshot(store, actions)).toEqual(expected);
+                    expect(saveInvokeMock).not.toHaveBeenCalled();
+                    expect(actions.isReloading.value).toBe(false);
+                    if (stage === 'mtime')
+                        expect(readInvokeMock).not.toHaveBeenCalled();
+                    if (stage === 'read')
+                        expect(loadSpy).not.toHaveBeenCalled();
+                    if (stage === 'load')
+                        expect(loadSpy).toHaveBeenCalledTimes(1);
+                });
+            }
+        }
+    }
+
+    for (const fails of [false, true]) {
+        test(`an older reload ${fails ? 'error' : 'result'} cannot finish a newer reload`, async () => {
+            const { actions, store, loaded } = makeContext();
+            const first = deferred();
+            const second = deferred();
+            loadSpy.mockImplementationOnce(() => first.promise);
+            loadSpy.mockImplementationOnce(() => second.promise);
+            const oldReload = actions.reloadDatabaseFromDisk();
+            await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(1));
+            const newReload = actions.reloadDatabaseFromDisk();
+            await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(2));
+
+            if (fails) first.reject(new Error('Old reload failed'));
+            else first.resolve({ groups: [], meta: { name: 'Stale' } });
+            expect(await oldReload).toBe(false);
+            expect(actions.isReloading.value).toBe(true);
+            expect(actions.saveError.value).toBe(null);
+            second.resolve(loaded);
+            expect(await newReload).toBe(true);
+            expect(store.db).toBe(loaded);
+            expect(actions.isReloading.value).toBe(false);
+        });
+    }
+
+    test('captures credentials and fallback before waiting for mtime', async () => {
+        const { store, actions, original } = makeContext();
+        const fallback = { id: 'captured-fallback' };
+        const credentials = original.credentials;
+        actions.rememberCredentialsOnDisk(fallback);
+        const stat = deferred();
+        mtimeInvokeMock = mock(() => stat.promise);
+        const pending = actions.reloadDatabaseFromDisk();
+        original.credentials = { id: 'different-credentials' };
+        loadSpy.mockRejectedValueOnce(
+            Object.assign(new Error('InvalidKey'), { code: 'InvalidKey' }),
+        );
+        stat.resolve(2000);
+        expect(await pending).toBe(true);
+
+        expect(readInvokeMock.mock.calls[0][1].path).toBe('/tmp/vault.kdbx');
+        expect(loadSpy.mock.calls[0][1]).toBe(credentials);
+        expect(loadSpy.mock.calls[1][1]).toBe(fallback);
+        expect(store.knownMtime).toBe(2000);
+    });
+
+    test('cancels debounce and refuses saves/flushes while the reload owns the database', async () => {
+        const { store, actions, loaded } = makeContext();
+        const loading = deferred();
+        loadSpy.mockImplementationOnce(() => loading.promise);
+        store.dbVersion = 1;
+        actions.saveDatabaseChanges({ debounce: true });
+        const pending = actions.reloadDatabaseFromDisk();
+        await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(1));
+        store.dbVersion = 2;
+        expect(await actions.saveDatabaseChanges({ debounce: true })).toBe(
+            false,
+        );
+        expect(await actions.saveDatabaseChanges({ force: true })).toBe(false);
+        expect(await actions.flushPendingSave()).toBe(false);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        expect(saveInvokeMock).not.toHaveBeenCalled();
+
+        loading.resolve(loaded);
+        expect(await pending).toBe(true);
+        expect(actions.hasUnsavedChanges.value).toBe(false);
+        store.db.save = mock(async () => new Uint8Array([9]).buffer);
+        store.dbVersion++;
+        expect(await actions.saveDatabaseChanges()).toBe(true);
+        expect(saveArgs()['expected-mtime']).toBe('2000');
+        expect(saveInvokeMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('a failed reload leaves edits and post-save work available for an explicit retry, without restarting auto-save', async () => {
+        const { store, actions, original } = makeContext();
+        const postSave = mock(() => {});
+        actions.runAfterSuccessfulSave(postSave);
+        actions.rememberCredentialsOnDisk({ id: 'fallback' });
+        store.dbVersion = 1;
+        actions.saveConflict.value = true;
+        actions.saveDatabaseChanges({ debounce: true });
+        readInvokeMock = mock(async () => {
+            throw new Error('Cannot read file');
+        });
+        expect(await actions.reloadDatabaseFromDisk()).toBe(false);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+
+        expect(store.db).toBe(original);
+        expect(store.knownMtime).toBe(1000);
+        expect(actions.hasUnsavedChanges.value).toBe(true);
+        expect(actions.saveConflict.value).toBe(true);
+        expect(actions.saveError.value).toContain('Cannot read file');
+        expect(saveInvokeMock).not.toHaveBeenCalled();
+        expect(postSave).not.toHaveBeenCalled();
+        expect(await actions.saveDatabaseChanges({ force: true })).toBe(true);
+        expect(postSave).toHaveBeenCalledTimes(1);
+    });
+
+    test('refuses reload during post-save work even though isSaving is already false', async () => {
+        const { store, actions } = makeContext();
+        const postSave = deferred();
+        let postSaveStarted = false;
+        actions.runAfterSuccessfulSave(() => {
+            postSaveStarted = true;
+            return postSave.promise;
+        });
+        store.dbVersion = 1;
+        const saving = actions.saveDatabaseChanges();
+        await waitFor(() => expect(postSaveStarted).toBe(true));
+        expect(actions.isSaving.value).toBe(false);
+        expect(await actions.reloadDatabaseFromDisk()).toBe(false);
+        expect(mtimeInvokeMock).not.toHaveBeenCalled();
+        postSave.resolve();
+        await saving;
+    });
+
+    test('does not allow a new reload while before-lock is waiting to drop the database', async () => {
+        const { actions } = makeContext();
+        window.dispatchEvent(new Event('kivarion:before-lock'));
+        expect(await actions.reloadDatabaseFromDisk()).toBe(false);
+        expect(mtimeInvokeMock).not.toHaveBeenCalled();
+    });
+
+    test('a reload can start immediately in a replacement session before the tracking watcher runs', async () => {
+        const { store, actions, loaded } = makeContext();
+        actions.rememberCredentialsOnDisk({ id: 'old-session-fallback' });
+        const credentials = { id: 'new-credentials' };
+        store.db = { credentials };
+        expect(await actions.reloadDatabaseFromDisk()).toBe(true);
+        expect(loadSpy.mock.calls[0][1]).toBe(credentials);
+        expect(store.db).toBe(loaded);
+        expect(actions.hasUnsavedChanges.value).toBe(false);
+    });
+
+    test('a real lock completes without waiting for reload, and the late load cannot unlock it again', async () => {
+        const { store, actions, loaded } = makeContext();
+        const { lockDatabase } =
+            await import('../src/composables/useDatabaseLock.js');
+        const loading = deferred();
+        loadSpy.mockImplementationOnce(() => loading.promise);
+        actions.saveConflict.value = true;
+        store.dbVersion = 1;
+        const reloading = actions.reloadDatabaseFromDisk();
+        await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(1));
+
+        await lockDatabase();
+        expect(store.db).toBe(null);
+        expect(actions.isReloading.value).toBe(false);
+        loading.resolve(loaded);
+        expect(await reloading).toBe(false);
+        expect(store.db).toBe(null);
+        expect(saveInvokeMock).not.toHaveBeenCalled();
+    });
+
+    test('scope disposal removes the before-lock listener', () => {
+        const add = spyOn(window, 'addEventListener');
+        const remove = spyOn(window, 'removeEventListener');
+        try {
+            makeContext();
+            const listener = add.mock.calls.find(
+                ([event]) => event === 'kivarion:before-lock',
+            )[1];
+            resetDatabaseActions();
+            expect(remove).toHaveBeenCalledWith(
+                'kivarion:before-lock',
+                listener,
+            );
+        } finally {
+            add.mockRestore();
+            remove.mockRestore();
+        }
+    });
+});
+
 describe('loadDatabaseFromDisk with fallback credentials', () => {
     // The fallback exists for exactly one case — the file is still keyed with
     // the credentials an unsaved rekey replaced — so only `InvalidKey` may
