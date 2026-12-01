@@ -187,14 +187,25 @@ export async function readFileMtime(path) {
  * over another — and with the second vault's `knownMtime` already in the store,
  * even the conflict check would wave it through.
  *
+ * `path` pins an operation's target before any earlier read/load awaits (backup
+ * restore). `isCurrent` cancels that operation before writing if its session
+ * ended during serialization, and keeps a late result out of a new session's
+ * mtime. Ordinary queued saves omit it: they must still finish after a lock.
+ * Once the IPC write has started it cannot be cancelled, but its path is fixed.
+ *
  * @param {kdbxweb.Kdbx} db - The database instance
  * @param {string} fileName - Name of the open file; only checked for presence,
  *   as a database without one is not in a state that can be saved.
- * @param {{ force?: boolean }} [options]
- * @returns {Promise<void>} Rejects if the database could not be saved. On an
- *   external-modification conflict the rejection has `.code === 'EXTERNAL_CONFLICT'`.
+ * @param {{ force?: boolean, path?: string, isCurrent?: () => boolean }} [options]
+ * @returns {Promise<void>} Resolves without writing when `isCurrent` is false.
+ *   Rejects if the database could not be saved. On an external-modification
+ *   conflict the rejection has `.code === 'EXTERNAL_CONFLICT'`.
  */
-export async function saveDatabase(db, fileName, { force = false } = {}) {
+export async function saveDatabase(
+    db,
+    fileName,
+    { force = false, path: targetPath, isCurrent = () => true } = {},
+) {
     const store = useStore();
 
     if (!db || !fileName) {
@@ -207,10 +218,11 @@ export async function saveDatabase(db, fileName, { force = false } = {}) {
     // webview writes nothing and yet returned as though the save had succeeded:
     // the caller cleared its unsaved-changes state over a file that was never
     // written. Refusing loudly is the only safe reading of "nowhere to save to".
-    const path = store.filePath;
+    const path = targetPath === undefined ? store.filePath : targetPath;
     if (!path) {
         throw new Error('Cannot save: the database has no file path');
     }
+    if (!isCurrent()) return;
 
     const expectedMtime = force ? null : (store.knownMtime ?? null);
     const backup = store.backupEnabled !== false;
@@ -221,6 +233,7 @@ export async function saveDatabase(db, fileName, { force = false } = {}) {
 
     // Serialize only once there is somewhere to put the result.
     const arrayBuffer = await db.save();
+    if (!isCurrent()) return;
     const bytes = new Uint8Array(arrayBuffer);
 
     try {
@@ -236,7 +249,9 @@ export async function saveDatabase(db, fileName, { force = false } = {}) {
         // Only the file the store is still tracking may have its timestamp
         // updated: recording this one against a database opened meanwhile
         // would make the next save of *that* file skip its conflict check.
-        if (store.filePath === path) store.knownMtime = newMtime;
+        if (store.filePath === path && isCurrent()) {
+            store.knownMtime = newMtime;
+        }
     } catch (error) {
         const message = error?.message || String(error);
         if (message.includes('EXTERNAL_CONFLICT')) {

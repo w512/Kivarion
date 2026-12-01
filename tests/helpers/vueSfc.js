@@ -36,6 +36,11 @@ export async function loadVueComponent(filePath, stubs = {}) {
     }).content;
 
     code = code.replace(
+        /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['"]([^'"]+)['"];?/g,
+        (_, name, importSource) =>
+            `const ${name} = await __import(${JSON.stringify(importSource)});`,
+    );
+    code = code.replace(
         /import\s+\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"];?/g,
         (_, spec, importSource) =>
             `const { ${importSpecToDestructure(spec)} } = await __import(${JSON.stringify(importSource)});`,

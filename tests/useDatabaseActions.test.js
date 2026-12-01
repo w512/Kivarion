@@ -1055,3 +1055,64 @@ describe('saveDatabase when another database is opened mid-write', () => {
         expect(store.knownMtime).toBe(5555);
     });
 });
+
+describe('saveDatabase with an operation-bound target', () => {
+    test('uses the explicit path instead of the current selection', async () => {
+        const { store } = makeStore();
+        store.filePath = '/tmp/other.kdbx';
+        store.knownMtime = 2000;
+        saveInvokeMock = mock(async () => 5555);
+
+        await saveDatabase(store.db, 'vault.kdbx', {
+            force: true,
+            path: '/tmp/vault.kdbx',
+        });
+
+        expect(saveArgs().path).toBe('/tmp/vault.kdbx');
+        expect(saveArgs()['expected-mtime']).toBeUndefined();
+        expect(store.knownMtime).toBe(2000);
+    });
+
+    test('does not serialize or write a cancelled operation', async () => {
+        const { store, dbSaveMock } = makeStore();
+
+        await saveDatabase(store.db, 'vault.kdbx', {
+            isCurrent: () => false,
+        });
+
+        expect(dbSaveMock).not.toHaveBeenCalled();
+        expect(saveInvokeMock).not.toHaveBeenCalled();
+    });
+
+    test('rechecks cancellation after serialization before issuing IPC', async () => {
+        const { store, dbSaveMock } = makeStore();
+        const serialized = deferred();
+        dbSaveMock.mockImplementation(() => serialized.promise);
+        let current = true;
+        const saving = saveDatabase(store.db, 'vault.kdbx', {
+            isCurrent: () => current,
+        });
+        current = false;
+        serialized.resolve(new Uint8Array([1, 2, 3]).buffer);
+        await saving;
+
+        expect(saveInvokeMock).not.toHaveBeenCalled();
+    });
+
+    test('does not record a late mtime in a new session of the same path', async () => {
+        const { store } = makeStore();
+        const writing = deferred();
+        saveInvokeMock = mock(() => writing.promise);
+        let current = true;
+        const saving = saveDatabase(store.db, 'vault.kdbx', {
+            isCurrent: () => current,
+        });
+        await waitFor(() => expect(saveInvokeMock).toHaveBeenCalledTimes(1));
+        current = false;
+        store.knownMtime = 2000;
+        writing.resolve(5555);
+        await saving;
+
+        expect(store.knownMtime).toBe(2000);
+    });
+});

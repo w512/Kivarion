@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import * as kdbxweb from 'kdbxweb';
 import { invoke } from '@tauri-apps/api/core';
@@ -28,7 +28,10 @@ function goBack() {
 
 // Restore is only possible with a database open (we reuse its credentials to
 // load the chosen backup without re-prompting for the master password).
-const canRestore = computed(() => !!store.db && !!store.filePath);
+const lockRequested = ref(false);
+const canRestore = computed(
+    () => !!store.db && !!store.filePath && !lockRequested.value,
+);
 
 const showRestore = ref(false);
 const backups = ref([]);
@@ -38,11 +41,62 @@ const showForgetDatabaseData = ref(false);
 const forgetDatabaseDataBusy = ref(false);
 const forgetDatabaseDataSuccess = ref('');
 
+let restoreGeneration = 0;
+let pageActive = true;
+
+function cancelRestore() {
+    restoreGeneration++;
+    showRestore.value = false;
+    restoreBusy.value = false;
+    backups.value = [];
+}
+
+// A lock starts before it drops store.db: it may still be flushing a save.
+// Cancel immediately, not only once the database object has disappeared.
+function beforeLock() {
+    lockRequested.value = true;
+    cancelRestore();
+}
+onMounted(() => window.addEventListener('kivarion:before-lock', beforeLock));
+onBeforeUnmount(() => {
+    pageActive = false;
+    cancelRestore();
+    window.removeEventListener('kivarion:before-lock', beforeLock);
+});
+watch(
+    [() => store.db, () => store.filePath],
+    () => {
+        lockRequested.value = false;
+        cancelRestore();
+    },
+    { flush: 'sync' },
+);
+
+function captureRestoreSession() {
+    const db = store.db;
+    const path = store.filePath;
+    const generation = ++restoreGeneration;
+    return {
+        path,
+        fileName: store.fileName,
+        credentials: db.credentials,
+        isCurrent: () =>
+            pageActive &&
+            generation === restoreGeneration &&
+            store.db === db &&
+            store.filePath === path,
+    };
+}
+
 async function openRestore() {
-    if (!canRestore.value) return;
+    if (!pageActive || !canRestore.value || restoreBusy.value) return;
+    const { path, isCurrent } = captureRestoreSession();
     try {
-        backups.value = await invoke('list_backups', { path: store.filePath });
+        const listed = await invoke('list_backups', { path });
+        if (!isCurrent()) return;
+        backups.value = listed;
     } catch (e) {
+        if (!isCurrent()) return;
         backups.value = [];
         showErrorToast('Could not list backups: ' + (e?.message || e));
     }
@@ -76,33 +130,51 @@ async function forgetSavedDatabaseData() {
 }
 
 async function restoreBackup(backup) {
+    if (
+        !pageActive ||
+        !canRestore.value ||
+        !showRestore.value ||
+        restoreBusy.value ||
+        !backups.value.some((item) => item.path === backup?.path)
+    ) {
+        return;
+    }
+    const { path, fileName, credentials, isCurrent } = captureRestoreSession();
     restoreBusy.value = true;
     try {
         const bytes = await invoke('read_database', { path: backup.path });
+        if (!isCurrent()) return;
         const buffer = toExactArrayBuffer(bytes);
-        // Reuse the open database's credentials; a backup from before a password
-        // change will fail to load here, which we surface as an error.
-        const restored = normalizeDatabase(
-            await kdbxweb.Kdbx.load(buffer, store.db.credentials),
-        );
+        // Credentials belong to the session that selected the backup, not to
+        // whatever database may have opened while the read/KDF was running.
+        const loaded = await kdbxweb.Kdbx.load(buffer, credentials);
+        if (!isCurrent()) return;
+        const restored = normalizeDatabase(loaded);
 
-        store.db = restored;
+        // Keep the result private until its write finishes. The helper also
+        // rechecks the session after serialization (another slow KDF), and the
+        // target is pinned even if an IPC write outlives this session.
+        await saveDatabase(restored, fileName, {
+            force: true,
+            path,
+            isCurrent,
+        });
+        if (!isCurrent()) return;
+
         const root = getDefaultGroup(restored);
+        store.db = restored;
         store.selectedGroupUuid = root ? getObjectUuid(root) : null;
         store.touchDb();
-
-        // Persist the restored copy over the live file (force past the conflict
-        // check — this overwrite is intentional).
-        await saveDatabase(restored, store.fileName, { force: true });
-
         showRestore.value = false;
     } catch (e) {
+        if (!isCurrent()) return;
         console.error('Restore failed:', e);
         showErrorToast(
             'Could not restore this backup. It may use a different master password.',
         );
     } finally {
-        restoreBusy.value = false;
+        // An older request must not clear a newer session's busy state.
+        if (isCurrent()) restoreBusy.value = false;
     }
 }
 </script>
