@@ -128,7 +128,10 @@ export async function loadDatabaseFromDisk(
  *
  * Whichever half the user did not touch is carried over from `current`; its
  * hashes are all we have (the plaintext password is not kept), which is exactly
- * what the new credentials need.
+ * what the new credentials need. The result must keep at least one of the two
+ * factors Kivarion supports: a password or key file. Otherwise the file would
+ * be encrypted with a key computed from no secret and could not be reopened
+ * through our unlock form. Rejects with `NO_CREDENTIALS` before any live change.
  *
  * @param {kdbxweb.Credentials} current
  * @param {{ password?: string, keyFileBuffer?: ArrayBuffer|null, keyFileChanged?: boolean }} change
@@ -146,6 +149,13 @@ export async function buildUpdatedCredentials(
 
     if (!password) updated.passwordHash = current.passwordHash;
     if (!keyFileChanged) updated.keyFileHash = current.keyFileHash;
+    if (!updated.passwordHash && !updated.keyFileHash) {
+        const error = new Error(
+            'A database must have a master password or a key file. Set a new password before removing the key file.',
+        );
+        error.code = 'NO_CREDENTIALS';
+        throw error;
+    }
     return updated;
 }
 

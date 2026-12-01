@@ -886,8 +886,11 @@ describe('loadDatabaseFromDisk with fallback credentials', () => {
 describe('buildUpdatedCredentials', () => {
     async function makeCredentials(password, keyFile = null) {
         const credentials = new kdbxweb.Credentials(
-            kdbxweb.ProtectedValue.fromString(password),
-            keyFile,
+            password === null
+                ? null
+                : kdbxweb.ProtectedValue.fromString(password),
+            // Credentials takes ownership of a raw 32-byte key buffer.
+            keyFile?.slice(0),
         );
         await credentials.ready;
         return credentials;
@@ -913,7 +916,7 @@ describe('buildUpdatedCredentials', () => {
         const current = await makeCredentials('old');
 
         const updated = await buildUpdatedCredentials(current, {
-            keyFileBuffer: keyFile,
+            keyFileBuffer: keyFile.slice(0),
             keyFileChanged: true,
         });
 
@@ -932,6 +935,97 @@ describe('buildUpdatedCredentials', () => {
         expect(updated.passwordHash).toBe(current.passwordHash);
         expect(updated.keyFileHash).toBeUndefined();
     });
+
+    test('rejects removing the only factor without changing the existing credentials', async () => {
+        const current = await makeCredentials(null, keyFile);
+        const originalKeyHash = current.keyFileHash;
+        let error;
+        try {
+            await buildUpdatedCredentials(current, {
+                keyFileBuffer: null,
+                keyFileChanged: true,
+            });
+        } catch (caught) {
+            error = caught;
+        }
+
+        expect(error?.code).toBe('NO_CREDENTIALS');
+        expect(error?.message).toContain('master password or a key file');
+        expect(current.passwordHash).toBeUndefined();
+        expect(current.keyFileHash).toBe(originalKeyHash);
+    });
+
+    test('keeps a key-file-only database keyed when credentials are unchanged', async () => {
+        const current = await makeCredentials(null, keyFile);
+        const updated = await buildUpdatedCredentials(current);
+
+        expect(updated.passwordHash).toBeUndefined();
+        expect(updated.keyFileHash).toBe(current.keyFileHash);
+    });
+
+    const rekeyCases = [
+        {
+            name: 'replaces the only key file',
+            password: null,
+            change: {
+                keyFileBuffer: new Uint8Array(32).fill(8),
+                keyFileChanged: true,
+            },
+            nextPassword: null,
+            nextKey: new Uint8Array(32).fill(8),
+        },
+        {
+            name: 'replaces the only key file with a new password',
+            password: null,
+            change: { password: 'new password', keyFileChanged: true },
+            nextPassword: 'new password',
+            nextKey: null,
+        },
+        {
+            name: 'adds a password while retaining the existing key file',
+            password: null,
+            change: { password: 'new password' },
+            nextPassword: 'new password',
+            nextKey: keyFile,
+        },
+        {
+            name: 'removes a key file while retaining the existing password',
+            password: 'existing password',
+            change: { keyFileChanged: true },
+            nextPassword: 'existing password',
+            nextKey: null,
+        },
+    ];
+    for (const {
+        name,
+        password,
+        change,
+        nextPassword,
+        nextKey,
+    } of rekeyCases) {
+        test(`${name} and round trips the KDBX with those factors`, async () => {
+            const current = await makeCredentials(password, keyFile);
+            const db = kdbxweb.Kdbx.create(current, 'Fixture vault');
+            db.setKdf(kdbxweb.Consts.KdfId.Aes);
+            const entry = db.createEntry(db.getDefaultGroup());
+            entry.fields.set('Title', 'Fixture entry');
+
+            db.credentials = await buildUpdatedCredentials(current, change);
+            const bytes = await db.save();
+            const expected = await makeCredentials(nextPassword, nextKey);
+            const loaded = await kdbxweb.Kdbx.load(bytes, expected);
+
+            expect(
+                loaded.getDefaultGroup().entries[0].fields.get('Title'),
+            ).toBe('Fixture entry');
+            const empty = await makeCredentials(null);
+            await expect(kdbxweb.Kdbx.load(bytes, empty)).rejects.toMatchObject(
+                {
+                    code: 'InvalidKey',
+                },
+            );
+        });
+    }
 
     test('leaves the current credentials untouched when the key file is rejected', async () => {
         const current = await makeCredentials('old', keyFile);

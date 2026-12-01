@@ -152,8 +152,17 @@ export function useDatabaseSettings(store, { actions }) {
             }
             db.meta.name = normalizedName;
         } catch (error) {
-            console.error('Database settings update failed:', error);
-            settingsError.value = 'Could not update the database credentials.';
+            if (store.db === db && showSettingsModal.value) {
+                if (error?.code === 'NO_CREDENTIALS') {
+                    // Field-level validation: keep the dialog and all existing
+                    // credentials intact so the user can supply a replacement.
+                    settingsError.value = error.message;
+                } else {
+                    console.error('Database settings update failed:', error);
+                    settingsError.value =
+                        'Could not update the database credentials.';
+                }
+            }
             settingsBusy.value = false;
             return;
         }
