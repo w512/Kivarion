@@ -4,7 +4,11 @@ import {
     readFileMtime,
     saveDatabase,
 } from '../dbHelper.js';
-import { getObjectUuid, getUniqueGroupName } from '../kdbxView.js';
+import {
+    getDefaultGroup,
+    getObjectUuid,
+    getUniqueGroupName,
+} from '../kdbxView.js';
 import { initializeCreditCard } from '../creditCard.js';
 
 const AUTO_SAVE_DEBOUNCE_MS = globalThis.__KIVARION_SAVE_DEBOUNCE_MS__ ?? 300;
@@ -71,6 +75,8 @@ function createDatabaseActions(store) {
     // Identity, not just db/path equality, also catches same-tick changes back.
     let activeReload = null;
     let reloadBlockedByLock = false;
+    let pendingRestore = null;
+    let restoreSaveContext = null;
     // Credentials the file on disk is still encrypted with while a master
     // password / key file change waits to be written. See below.
     let credentialsOnDisk = null;
@@ -90,20 +96,23 @@ function createDatabaseActions(store) {
      *
      * Called when `store.db` changes under us (a lock, a different file opened,
      * a reload from disk). Everything outstanding referred to the previous
-     * database and is unreachable once it is gone.
+     * database and is unreachable once it is gone. Restore alone preserves the
+     * file's credential bookkeeping: it replaces the graph, not the credentials
+     * used to load it.
      */
-    function adoptOpenDatabase() {
+    function adoptOpenDatabase({ preserveDiskState = false } = {}) {
         trackedDb = store.db;
         generation++;
         pendingSaveVersion = null;
         forceNextSave = false;
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
-        credentialsOnDisk = null;
+        if (!preserveDiskState) credentialsOnDisk = null;
+        restoreSaveContext = null;
         // These describe a rekey of the previous database. They also close over
         // its new master password, so dropping them here is what keeps that
         // string from outliving the database it belongs to.
-        afterSaveActions = [];
+        if (!preserveDiskState) afterSaveActions = [];
         lastSavedDbVersion.value = store.dbVersion;
         saveError.value = null;
         saveConflict.value = false;
@@ -128,6 +137,8 @@ function createDatabaseActions(store) {
         [() => store.db, () => store.filePath],
         () => {
             reloadBlockedByLock = false;
+            pendingRestore = null;
+            restoreSaveContext = null;
             cancelReload();
         },
         { flush: 'sync' },
@@ -137,11 +148,16 @@ function createDatabaseActions(store) {
         // store.db stays set while the lock flushes; do not allow this reload
         // (or a new one) to replace it and thereby cancel the pending lock.
         reloadBlockedByLock = true;
+        pendingRestore = null;
+        // An accepted restore is already a dirty mutation. Keep its save
+        // context alive for the lock's flush, until db/path actually changes.
         cancelReload();
     }
     const lockEventTarget = globalThis.window;
     lockEventTarget?.addEventListener?.('kivarion:before-lock', beforeLock);
     onScopeDispose(() => {
+        pendingRestore = null;
+        restoreSaveContext = null;
         cancelReload();
         clearTimeout(autoSaveTimer);
         autoSaveTimer = null;
@@ -357,10 +373,17 @@ function createDatabaseActions(store) {
         // else. The bytes belong to *this* database.
         const db = store.db;
         const fileName = store.fileName;
+        const path = store.filePath;
+        const restoreContext = restoreSaveContext;
         // The generation this flush belongs to. A *different* database taking
         // over means the outcome below describes a vault that is no longer open
         // and has to be dropped rather than recorded against its successor.
         const saveGeneration = generation;
+        const isCurrent = () =>
+            saveGeneration === generation &&
+            store.db === db &&
+            store.filePath === path &&
+            (!restoreContext || restoreContext.isCurrent());
         let ok = true;
 
         try {
@@ -395,12 +418,18 @@ function createDatabaseActions(store) {
                         saveError.value = null;
                         const force = forceNextSave;
                         forceNextSave = false;
-                        await saveDatabase(db, fileName, { force });
+                        await saveDatabase(db, fileName, {
+                            force,
+                            path,
+                            ...(restoreContext
+                                ? { isCurrent: restoreContext.isCurrent }
+                                : {}),
+                        });
                         // A different database took the place of the one this
                         // write belongs to. The write itself succeeded — which is
                         // what the caller asked about — but none of the
                         // bookkeeping below may be recorded against its successor.
-                        if (saveGeneration !== generation) break;
+                        if (!isCurrent()) return !restoreContext;
                         saveConflict.value = false;
                         conflictDiskMtime.value = null;
                         lastSavedDbVersion.value = versionToSave;
@@ -413,16 +442,17 @@ function createDatabaseActions(store) {
                         // Same as above: a failure that belongs to a database
                         // which is no longer open must not raise a banner or a
                         // conflict modal over the one that replaced it.
-                        if (saveGeneration !== generation) break;
+                        if (!isCurrent()) return false;
                         if (error?.code === 'EXTERNAL_CONFLICT') {
                             // Let the UI ask the user; don't treat it as a hard
                             // error. Read the timestamp before raising the flag:
                             // the modal renders as soon as `saveConflict` is set,
                             // and setting it first showed the previous conflict's
                             // date for as long as this await took.
-                            const diskMtime = store.filePath
-                                ? await readFileMtime(store.filePath)
+                            const diskMtime = path
+                                ? await readFileMtime(path)
                                 : null;
+                            if (!isCurrent()) return false;
                             conflictDiskMtime.value = diskMtime;
                             saveConflict.value = true;
                         } else {
@@ -463,10 +493,76 @@ function createDatabaseActions(store) {
         } finally {
             isSaving.value = false;
             // Never carry a force request past the flush that requested it.
-            forceNextSave = false;
+            if (saveGeneration === generation) forceNextSave = false;
         }
 
-        return ok && !hasUnsavedChanges.value;
+        const saved = ok && !hasUnsavedChanges.value;
+        if (saved && restoreSaveContext === restoreContext)
+            restoreSaveContext = null;
+        return saved;
+    }
+
+    /**
+     * Accept a privately loaded backup as a dirty database and queue its write.
+     * Resolves true on acceptance, not disk success; isSaving/saveError and the
+     * ordinary save promise own that result (including Retry and teardown).
+     * Before acceptance the page may cancel. Afterwards this is a database
+     * mutation: it survives page unmount and a normal lock flushes it.
+     */
+    async function restoreDatabase(restored, { isCurrent = () => true } = {}) {
+        if (
+            !restored ||
+            !store.db ||
+            !store.filePath ||
+            !store.fileName ||
+            activeReload ||
+            reloadBlockedByLock ||
+            pendingRestore?.isCurrent()
+        )
+            return false;
+        if (store.db !== trackedDb) adoptOpenDatabase();
+        const originalDb = store.db;
+        const path = store.filePath;
+        const restoreGeneration = generation;
+        const request = {
+            isCurrent: () =>
+                pendingRestore === request &&
+                generation === restoreGeneration &&
+                store.db === originalDb &&
+                store.filePath === path &&
+                isCurrent(),
+        };
+        pendingRestore = request;
+        try {
+            // Wait for the entire old flush, including post-save bookkeeping
+            // and versions queued behind it. Never swap the graph under it.
+            while (activeSavePromise) {
+                await activeSavePromise;
+                if (!request.isCurrent()) return false;
+            }
+            if (!request.isCurrent() || activeReload) return false;
+            const root = getDefaultGroup(restored);
+            store.db = restored;
+            // Do not let the batched db watcher mark this replacement clean.
+            // Its credentials are the ones used to load the backup; any unsaved
+            // rekey's disk credentials and bookkeeping must survive a retry.
+            adoptOpenDatabase({ preserveDiskState: true });
+            store.touchDb();
+            store.selectedGroupUuid = root ? getObjectUuid(root) : null;
+            const saveGeneration = generation;
+            const context = {
+                isCurrent: () =>
+                    restoreSaveContext === context &&
+                    generation === saveGeneration &&
+                    store.db === restored &&
+                    store.filePath === path,
+            };
+            restoreSaveContext = context;
+            void saveDatabaseChanges({ force: true });
+            return true;
+        } finally {
+            if (pendingRestore === request) pendingRestore = null;
+        }
     }
 
     /**
@@ -493,6 +589,7 @@ function createDatabaseActions(store) {
             !store.filePath ||
             isSaving.value ||
             activeSavePromise ||
+            pendingRestore?.isCurrent() ||
             reloadBlockedByLock
         ) {
             return false;
@@ -597,6 +694,7 @@ function createDatabaseActions(store) {
         saveDatabaseChanges,
         flushPendingSave,
         reloadDatabaseFromDisk,
+        restoreDatabase,
         rememberCredentialsOnDisk,
         runAfterSuccessfulSave,
         addEntry,

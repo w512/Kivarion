@@ -4,9 +4,9 @@ import { useRouter } from 'vue-router';
 import * as kdbxweb from 'kdbxweb';
 import { invoke } from '@tauri-apps/api/core';
 import { useStore } from '../store.js';
-import { normalizeDatabase, saveDatabase } from '../dbHelper.js';
+import { normalizeDatabase } from '../dbHelper.js';
+import { useDatabaseActions } from '../composables/useDatabaseActions.js';
 import { toExactArrayBuffer } from '../utils.js';
-import { getDefaultGroup, getObjectUuid } from '../kdbxView.js';
 import RestoreBackupModal from '../components/RestoreBackupModal.vue';
 import ConfirmModal from '../components/ConfirmModal.vue';
 import AboutModal from '../components/AboutModal.vue';
@@ -15,6 +15,7 @@ import { showErrorToast } from '../toast.js';
 
 const router = useRouter();
 const store = useStore();
+const actions = useDatabaseActions(store);
 
 function goBack() {
     // A window opened/reloaded directly on #/settings has no in-app history.
@@ -30,7 +31,11 @@ function goBack() {
 // load the chosen backup without re-prompting for the master password).
 const lockRequested = ref(false);
 const canRestore = computed(
-    () => !!store.db && !!store.filePath && !lockRequested.value,
+    () =>
+        !!store.db &&
+        !!store.filePath &&
+        !lockRequested.value &&
+        !actions.isReloading.value,
 );
 
 const showRestore = ref(false);
@@ -78,7 +83,6 @@ function captureRestoreSession() {
     const generation = ++restoreGeneration;
     return {
         path,
-        fileName: store.fileName,
         credentials: db.credentials,
         isCurrent: () =>
             pageActive &&
@@ -139,7 +143,7 @@ async function restoreBackup(backup) {
     ) {
         return;
     }
-    const { path, fileName, credentials, isCurrent } = captureRestoreSession();
+    const { path, credentials, isCurrent } = captureRestoreSession();
     restoreBusy.value = true;
     try {
         const bytes = await invoke('read_database', { path: backup.path });
@@ -151,21 +155,22 @@ async function restoreBackup(backup) {
         if (!isCurrent()) return;
         const restored = normalizeDatabase(loaded);
 
-        // Keep the result private until its write finishes. The helper also
-        // rechecks the session after serialization (another slow KDF), and the
-        // target is pinned even if an IPC write outlives this session.
-        await saveDatabase(restored, fileName, {
-            force: true,
-            path,
-            isCurrent,
-        });
-        if (!isCurrent()) return;
-
-        const root = getDefaultGroup(restored);
-        store.db = restored;
-        store.selectedGroupUuid = root ? getObjectUuid(root) : null;
-        store.touchDb();
-        showRestore.value = false;
+        // The coordinator waits for older saves, then accepts this as a dirty
+        // database mutation. From that point its queue (not this page) owns the
+        // write, Retry and teardown. Unmount still cancels private read/load or
+        // a replacement waiting for an older save, never an accepted mutation.
+        const accepted = await actions.restoreDatabase(restored, { isCurrent });
+        if (
+            accepted &&
+            pageActive &&
+            !lockRequested.value &&
+            store.db === restored &&
+            store.filePath === path
+        ) {
+            // Show the shared Saving/error/Retry controls immediately; a failed
+            // restore must not leave the user in Settings with no save banner.
+            void router.push({ name: 'database' });
+        }
     } catch (e) {
         if (!isCurrent()) return;
         console.error('Restore failed:', e);
