@@ -212,6 +212,58 @@ describe('kdbx view helpers', () => {
         ).not.toContain('hidden needle');
     });
 
+    test('excludes plain and protected standard passwords while indexing ordinary fields', () => {
+        const db = makeDb();
+        db.rootEntry.fields.set('Password', 'PLAIN-SECRET-UNIQUE');
+        db.rootEntry.fields.set('UserName', 'Sample User');
+        db.rootEntry.fields.set('URL', 'https://example.test');
+        db.rootEntry.fields.set('Notes', 'Searchable Notes');
+        db.rootEntry.fields.set('Service', 'Searchable Value');
+        db.rootEntry.fields.set('password', 'ordinary custom field');
+        db.childEntry.fields.set(
+            'Password',
+            kdbxweb.ProtectedValue.fromString('PROTECTED-SECRET-UNIQUE'),
+        );
+        db.childEntry.fields.set(
+            'API Key',
+            kdbxweb.ProtectedValue.fromString('CUSTOM-SECRET-UNIQUE'),
+        );
+        const view = buildDatabaseView(db);
+        const plain = view.searchIndex.find(
+            (row) => row.entry === db.rootEntry,
+        ).text;
+        const protectedText = view.searchIndex.find(
+            (row) => row.entry === db.childEntry,
+        ).text;
+        for (const needle of [
+            'plain-secret-unique',
+            'secret-unique',
+            'protected-secret-unique',
+            'custom-secret-unique',
+        ]) {
+            expect(plain).not.toContain(needle);
+            expect(protectedText).not.toContain(needle);
+        }
+        for (const needle of [
+            'root entry',
+            'sample user',
+            'https://example.test',
+            'searchable notes',
+            'service',
+            'searchable value',
+            'ordinary custom field',
+        ]) {
+            expect(plain).toContain(needle);
+        }
+        expect(protectedText).toContain('child entry');
+        expect(protectedText).not.toContain('api key');
+        expect(
+            view.searchIndex.filter((row) =>
+                row.text.includes('secret-unique'),
+            ),
+        ).toHaveLength(0);
+    });
+
     test('caches custom icon data URLs by icon id', () => {
         const db = makeDb();
         db.meta.customIcons.set('icon-1', {

@@ -244,7 +244,12 @@ function entrySearchText(entry) {
         // Passwords and protected custom fields must never be copied into the
         // plaintext index, even transiently. Neither must a card's number, CVV
         // or PIN that another client saved unprotected.
-        if (isProtectedValue(value) || typeof value !== 'string') continue;
+        if (
+            key === 'Password' ||
+            isProtectedValue(value) ||
+            typeof value !== 'string'
+        )
+            continue;
         if (card && isCreditCardSecret(key)) continue;
         if (!STANDARD_FIELDS.includes(key)) parts.push(key);
         parts.push(value);
