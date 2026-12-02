@@ -121,6 +121,7 @@ const props = defineProps({
     modelValue: { type: Array, default: () => [] },
     isEditing: { type: Boolean, default: false },
     entryId: { type: String, default: '' },
+    revealRevision: { type: Number, default: 0 },
 });
 const emit = defineEmits(['update:modelValue']);
 const { activeCopyField, copy } = useClipboard();
@@ -167,7 +168,7 @@ function shownValue(row) {
 // Never carry revealed card details into the next entry, edit session or
 // restored history version (including another entry with the same field keys).
 watch(
-    () => [props.entryId, props.isEditing, props.fields],
+    () => [props.entryId, props.isEditing, props.fields, props.revealRevision],
     () => (visible.value = {}),
 );
 

@@ -235,6 +235,8 @@ import ColoredPassword from './ColoredPassword.vue';
 
 const props = defineProps({
     isEditing: { type: Boolean, default: false },
+    entry: { type: Object, default: null },
+    revealRevision: { type: Number, default: 0 },
     mergeWithStandard: { type: Boolean, default: false },
     fields: { type: Array, default: () => [] }, // For view mode
     modelValue: { type: Array, default: () => [] }, // For edit mode
@@ -246,10 +248,17 @@ const { activeCopyField, copy: copyToClipboard } = useClipboard();
 const visibleProtectedFields = ref({});
 
 watch(
-    () => props.fields.map((field) => field.key).join('\0'),
+    [
+        () => props.entry,
+        () => props.entry?.uuid?.id,
+        () => props.isEditing,
+        () => props.revealRevision,
+        () => props.fields.map((field) => field.key).join('\0'),
+    ],
     () => {
         visibleProtectedFields.value = {};
     },
+    { flush: 'sync' },
 );
 
 function addField() {

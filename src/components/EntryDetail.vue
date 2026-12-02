@@ -124,16 +124,20 @@
             <CreditCardFields
                 v-if="creditCard"
                 :entry-id="entry.uuid?.id"
+                :reveal-revision="revealRevision"
                 :fields="cardFields"
             />
             <div class="entry-fields-card">
                 <EntryViewFields
                     :entry="entry"
+                    :reveal-revision="revealRevision"
                     :email-field="emailField"
                     :has-custom-fields="otherCustomFields.length > 0"
                 />
                 <EntryCustomFields
                     :is-editing="false"
+                    :entry="entry"
+                    :reveal-revision="revealRevision"
                     :fields="otherCustomFields"
                     merge-with-standard
                 />
@@ -464,6 +468,8 @@ function discardPendingEdit() {
     closeAttachmentDialogs();
 }
 
+const revealRevision = ref(0);
+
 function restoreHistoryVersion(index) {
     const historyEntry = props.entry.history?.[index];
     if (!historyEntry) return;
@@ -471,6 +477,7 @@ function restoreHistoryVersion(index) {
     pushEntryHistory(props.entry);
     const history = [...props.entry.history];
     props.entry.copyFrom(historyEntry);
+    revealRevision.value++;
     props.entry.history = history;
     props.entry.times.update();
     emit('updated');

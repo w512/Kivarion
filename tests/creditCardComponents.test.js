@@ -242,6 +242,26 @@ test('card reveal state resets when another entry with identical field keys is s
     expect(allText(root)).not.toContain('0123');
 });
 
+test('card reveal resets on history restoration even with the same fields', async () => {
+    const revision = ref(0);
+    const fields = [{ key: 'PIN', value: '0123', protected: true }];
+    const { root } = await mountCard({
+        fields,
+        get revealRevision() {
+            return revision.value;
+        },
+    });
+    findFirst(
+        root,
+        (node) => node.props?.['aria-label'] === 'Show pin',
+    ).props.onClick();
+    await nextTick();
+    expect(allText(root)).toContain('0123');
+    revision.value++;
+    await nextTick();
+    expect(allText(root)).not.toContain('0123');
+});
+
 test('card editor keeps PIN a string and adds a missing field as a card row', async () => {
     // The editor is handed only the rows it owns; a missing field (deleted by
     // another client) comes back flagged, so it stays in this section.

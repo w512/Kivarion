@@ -161,7 +161,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { getField, normalizeHttpUrl } from '../../utils';
 import { useClipboard } from '../../composables/useClipboard';
@@ -170,12 +170,24 @@ import { showErrorToast } from '../../toast.js';
 
 const props = defineProps({
     entry: { type: Object, required: true },
+    revealRevision: { type: Number, default: 0 },
     // A custom field the parent promoted into this group (see isEmailFieldName).
     emailField: { type: Object, default: null },
     hasCustomFields: { type: Boolean, default: false },
 });
 
 const showPassword = ref(false);
+watch(
+    [
+        () => props.entry,
+        () => props.entry?.uuid?.id,
+        () => props.revealRevision,
+    ],
+    () => {
+        showPassword.value = false;
+    },
+    { flush: 'sync' },
+);
 const { activeCopyField, copy: copyToClipboard } = useClipboard();
 
 // No Title row: it repeated the detail column's own heading verbatim, and
