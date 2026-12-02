@@ -28,6 +28,18 @@ function protectedValue(text) {
 describe('useEntryForm custom fields', () => {
     beforeEach(() => resetToasts());
 
+    test('a new entry opens in edit mode and saves without creating history', () => {
+        const entry = makeEntry();
+        const emit = mock(() => {});
+        const form = useEntryForm({ entry, isNew: true }, emit, ref([]));
+        expect(form.isEditing.value).toBe(true);
+        form.form.value.Title = 'First title';
+        expect(form.saveEdit()).toBe(true);
+        expect(entry.fields.get('Title')).toBe('First title');
+        expect(entry.pushHistory).not.toHaveBeenCalled();
+        expect(emit).toHaveBeenCalledWith('created');
+    });
+
     test('saving a removed or changed URL invalidates outstanding favicon requests', () => {
         for (const nextUrl of ['', 'https://other.example']) {
             const entry = makeEntry({ URL: 'https://old.example' });

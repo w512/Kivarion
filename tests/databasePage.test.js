@@ -69,16 +69,20 @@ async function mountPage() {
             'selectedEntryUuid',
             'canRestore',
         ]),
-        '../components/EntryDetail.vue': captureStub('EntryDetail', ['entry'], {
-            // The draft guard asks the open entry whether it has unsaved
-            // changes, and answers "save it" when the user chooses to keep
-            // it.
-            hasUnsavedChanges: () => entryHasUnsavedChanges,
-            savePendingEdit: () => true,
-            discardPendingEdit: () => {
-                entryHasUnsavedChanges = false;
+        '../components/EntryDetail.vue': captureStub(
+            'EntryDetail',
+            ['entry', 'isNew'],
+            {
+                // The draft guard asks the open entry whether it has unsaved
+                // changes, and answers "save it" when the user chooses to keep
+                // it.
+                hasUnsavedChanges: () => entryHasUnsavedChanges,
+                savePendingEdit: () => true,
+                discardPendingEdit: () => {
+                    entryHasUnsavedChanges = false;
+                },
             },
-        }),
+        ),
         '../components/DatabaseHeader.vue': captureStub('DatabaseHeader', [
             'dbName',
             'filePath',
@@ -151,6 +155,7 @@ beforeEach(() => {
     routerPushes = [];
     entryHasUnsavedChanges = false;
     db = makeFakeDatabase();
+    db.meta.memoryProtection = {};
     store = reactive({
         db,
         dbVersion: 0,
@@ -164,6 +169,18 @@ beforeEach(() => {
 });
 
 describe('DatabasePage', () => {
+    test('a new entry is an unsaved draft and closing it leaves the database unchanged', async () => {
+        await mountPage();
+        last('EntryList').attrs.onAdd();
+        await nextTick();
+        expect(last('EntryDetail').props.isNew).toBe(true);
+        expect(db.root.entries).toHaveLength(1);
+        expect(store.dbVersion).toBe(0);
+        last('EntryDetail').attrs.onClose();
+        await nextTick();
+        expect(db.root.entries).toHaveLength(1);
+        expect(last('EntryList').props.entries).toHaveLength(1);
+    });
     test('opens on the root group with the tree and its entries', async () => {
         await mountPage();
 

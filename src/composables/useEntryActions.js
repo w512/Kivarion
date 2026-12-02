@@ -1,4 +1,6 @@
 import { computed, ref, toValue } from 'vue';
+import { KdbxEntry } from 'kdbxweb';
+import { initializeCreditCard } from '../creditCard.js';
 import { getField } from '../utils';
 import { invalidateEntryIconRequest } from '../iconRequests.js';
 import {
@@ -51,11 +53,11 @@ export function useEntryActions(store, { databaseView, selection, actions }) {
     // the focus is in a form field, which the list header's "+" never is.)
     function addEntry(template = null) {
         selection.requestNavigation(() => {
-            const entryUuid = actions.addEntry(
-                selection.resolveTargetGroup(store.selectedGroupUuid),
-                template,
-            );
-            if (entryUuid) selection.selectedEntryUuid.value = entryUuid;
+            const group = selection.resolveTargetGroup(store.selectedGroupUuid);
+            if (!store.db || !group) return;
+            const entry = KdbxEntry.create(store.db.meta, group);
+            if (template === 'credit-card') initializeCreditCard(entry);
+            selection.startNewEntry(entry);
         });
     }
 
@@ -128,6 +130,20 @@ export function useEntryActions(store, { databaseView, selection, actions }) {
         });
     }
 
+    function commitNewEntry() {
+        const entry = selection.newEntry.value;
+        if (
+            !entry ||
+            !store.db ||
+            !view().groupsByUuid.has(getObjectUuid(entry.parentGroup))
+        )
+            return;
+        entry.parentGroup.entries.push(entry);
+        store.touchDb();
+        selection.newEntry.value = null;
+        actions.saveDatabaseChanges({ debounce: true });
+    }
+
     function onEntryUpdated() {
         store.touchDb();
         actions.saveDatabaseChanges({ debounce: true });
@@ -144,5 +160,6 @@ export function useEntryActions(store, { databaseView, selection, actions }) {
         restoreEntry,
         moveEntry,
         onEntryUpdated,
+        commitNewEntry,
     };
 }

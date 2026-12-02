@@ -74,7 +74,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
     watch(
         () => props.entry?.uuid?.id,
         () => {
-            isEditing.value = false;
+            isEditing.value = !!props.isNew;
             loadForm();
         },
         { immediate: true },
@@ -101,7 +101,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
         // vault that can be tens of megabytes) for no change at all.
         // Validation still runs above, so a genuinely broken form is reported
         // rather than quietly dismissed.
-        if (!isDirty.value) {
+        if (!isDirty.value && !props.isNew) {
             isEditing.value = false;
             return true;
         }
@@ -112,7 +112,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
 
         if (getField(entry, 'URL') !== form.value.URL)
             invalidateEntryIconRequest(entry);
-        pushEntryHistory(entry);
+        if (!props.isNew) pushEntryHistory(entry);
         entry.fields.set('Title', form.value.Title);
         entry.fields.set('UserName', form.value.UserName);
         entry.fields.set(
@@ -144,7 +144,7 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
         entry.times.update();
         initialFormSnapshot.value = snapshotForm(form.value);
         isEditing.value = false;
-        emit('updated');
+        emit(props.isNew ? 'created' : 'updated');
 
         if (needsIcon && downloadIconCallback) {
             downloadIconCallback(entry);

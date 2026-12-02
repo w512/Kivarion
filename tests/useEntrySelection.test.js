@@ -6,6 +6,7 @@ import { renderer } from './helpers/vueSfc.js';
 import { useEntrySelection } from '../src/composables/useEntrySelection.js';
 import { useGroupActions } from '../src/composables/useGroupActions.js';
 import { useEntryActions } from '../src/composables/useEntryActions.js';
+import { isCreditCard } from '../src/creditCard.js';
 
 // The page's three columns pulled apart: what is selected, and the group and
 // entry actions that move that selection while they mutate the vault. The draft
@@ -85,6 +86,7 @@ function openDraft(selection) {
 
 beforeEach(() => {
     db = makeFakeDatabase();
+    db.meta.memoryProtection = {};
     saves = [];
     added = [];
     store = reactive({
@@ -179,30 +181,51 @@ describe('selection and the draft guard', () => {
 });
 
 describe('entry actions', () => {
-    test('adding an entry waits for the unsaved-changes answer', () => {
+    test('adding an entry waits for the unsaved-changes answer', async () => {
         const { selection, entries } = mountPage();
         openDraft(selection);
 
         entries.addEntry();
         expect(added).toEqual([]);
 
-        selection.discardUnsavedEditAndContinue();
-        expect(added).toEqual([{ kind: 'entry', group: db.root }]);
-        expect(selection.selectedEntryUuid.value).toBe('entry-new');
+        await selection.discardUnsavedEditAndContinue();
+        expect(db.root.entries).toHaveLength(1);
+        expect(saves).toEqual([]);
+        expect(selection.selectedEntry.value).toBe(selection.newEntry.value);
+        expect(selection.newEntry.value.parentGroup.uuid.id).toBe('root');
+        entries.commitNewEntry();
+        expect(db.root.entries).toHaveLength(2);
+        expect(selection.newEntry.value).toBeNull();
+        expect(saves).toEqual([{ debounce: true }]);
     });
 
-    test('creating a credit card preserves its template through the draft guard', () => {
+    test('creating a credit card preserves its template through the draft guard', async () => {
         const { selection, entries } = mountPage();
         openDraft(selection);
 
         entries.addEntry('credit-card');
         expect(added).toEqual([]);
-        selection.discardUnsavedEditAndContinue();
+        await selection.discardUnsavedEditAndContinue();
+        expect(isCreditCard(selection.newEntry.value)).toBe(true);
+        expect(db.root.entries).toHaveLength(1);
+    });
 
-        expect(added).toEqual([
-            { kind: 'entry', group: db.root, template: 'credit-card' },
-        ]);
-        expect(selection.selectedEntryUuid.value).toBe('entry-new');
+    test('discarding or locking a new draft leaves the database unchanged', async () => {
+        const { selection, entries } = mountPage();
+        entries.addEntry();
+        openDraft(selection);
+        selection.selectGroup('child');
+        expect(selection.newEntry.value).not.toBeNull();
+        await selection.discardUnsavedEditAndContinue();
+        expect(selection.newEntry.value).toBeNull();
+        expect(db.root.entries).toHaveLength(1);
+        expect(saves).toEqual([]);
+
+        entries.addEntry();
+        selection.reset();
+        expect(selection.newEntry.value).toBeNull();
+        expect(db.childGroup.entries).toHaveLength(1);
+        expect(saves).toEqual([]);
     });
 
     test('dragging an entry onto a group waits for it too', () => {

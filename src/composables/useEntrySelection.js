@@ -1,4 +1,4 @@
-import { computed, onUnmounted, ref, toValue, watch } from 'vue';
+import { computed, onUnmounted, ref, shallowRef, toValue, watch } from 'vue';
 import {
     ALL_ENTRIES_UUID,
     findEntryByUuid,
@@ -30,6 +30,15 @@ const SEARCH_DEBOUNCE_MS = 150;
  */
 export function useEntrySelection(store, databaseView) {
     const selectedEntryUuid = ref(null);
+    const newEntry = shallowRef(null);
+    watch(
+        selectedEntryUuid,
+        (uuid) => {
+            if (newEntry.value && getObjectUuid(newEntry.value) !== uuid)
+                newEntry.value = null;
+        },
+        { flush: 'sync' },
+    );
     // Bound with `ref="entryDetailRef"` in the template. The draft lives in
     // that component; everything here can only ask it.
     const entryDetailRef = ref(null);
@@ -64,8 +73,25 @@ export function useEntrySelection(store, databaseView) {
         return findGroupByUuid(view(), store.selectedGroupUuid);
     });
 
-    const selectedEntry = computed(() =>
-        findEntryByUuid(view(), selectedEntryUuid.value),
+    const selectedEntry = computed(
+        () =>
+            newEntry.value || findEntryByUuid(view(), selectedEntryUuid.value),
+    );
+
+    function startNewEntry(entry) {
+        selectedEntryUuid.value = getObjectUuid(entry);
+        newEntry.value = entry;
+    }
+
+    watch(
+        () => [store.db, store.filePath],
+        () => {
+            if (newEntry.value) {
+                newEntry.value = null;
+                selectedEntryUuid.value = null;
+            }
+        },
+        { flush: 'sync' },
     );
 
     const selectedGroupIsInRecycleBin = computed(() =>
@@ -193,10 +219,13 @@ export function useEntrySelection(store, databaseView) {
         pendingNavigation.value = null;
         showUnsavedEditConfirm.value = false;
         selectedEntryUuid.value = null;
+        newEntry.value = null;
     }
 
     return {
         selectedEntryUuid,
+        newEntry,
+        startNewEntry,
         entryDetailRef,
         searchQuery,
         selectedGroup,

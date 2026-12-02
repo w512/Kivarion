@@ -101,15 +101,19 @@
                         type="submit"
                         form="entry-edit-form"
                         class="save-btn"
-                        :disabled="!isDirty"
-                        :title="isDirty ? 'Save changes' : 'No changes to save'"
+                        :disabled="!isDirty && !isNew"
+                        :title="
+                            isDirty || isNew
+                                ? 'Save changes'
+                                : 'No changes to save'
+                        "
                     >
                         Save
                     </button>
                     <button
                         type="button"
                         class="cancel-btn"
-                        @click="cancelEdit"
+                        @click="cancelEntryEdit"
                     >
                         Cancel
                     </button>
@@ -272,9 +276,16 @@ import { invalidateEntryIconRequest } from '../iconRequests.js';
 
 const props = defineProps({
     entry: { type: Object, required: true },
+    isNew: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['updated', 'close', 'delete', 'change-icon']);
+const emit = defineEmits([
+    'updated',
+    'created',
+    'close',
+    'delete',
+    'change-icon',
+]);
 const store = useStore();
 
 const showMenu = ref(false);
@@ -459,6 +470,11 @@ watch(() => props.entry, closeAttachmentDialogs);
 
 function hasUnsavedChanges() {
     return isDirty.value;
+}
+
+function cancelEntryEdit() {
+    cancelEdit();
+    if (props.isNew) emit('close');
 }
 
 function savePendingEdit() {

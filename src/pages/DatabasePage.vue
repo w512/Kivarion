@@ -122,6 +122,8 @@
                 <EntryDetail
                     ref="entryDetailRef"
                     :entry="selectedEntry"
+                    :is-new="!!newEntry"
+                    @created="commitNewEntry"
                     @updated="onEntryUpdated"
                     @delete="requestDelete(selectedEntry)"
                     @close="requestCloseEntryDetail"
@@ -381,6 +383,7 @@ const {
 const selection = useEntrySelection(store, databaseView);
 const {
     selectedEntryUuid,
+    newEntry,
     entryDetailRef,
     searchQuery,
     selectedEntry,
@@ -430,6 +433,7 @@ const {
     restoreEntry,
     moveEntry,
     onEntryUpdated,
+    commitNewEntry,
 } = useEntryActions(store, { databaseView, selection, actions });
 
 // `useEntryIcons` reports a stored icon the way a child component would, so the
