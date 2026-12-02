@@ -863,6 +863,7 @@ describe('SettingsPage backup restore session', () => {
         expect(commandCalls('quit_app')).toHaveLength(0);
         handlers.save_database = async () => 31;
         await native.teardown.overwriteOnConflict();
+        await waitFor(() => commandCalls('quit_app').length === 1);
         expect(commandCalls('quit_app')).toHaveLength(1);
         expect(
             commandCalls('save_database').every(
@@ -900,7 +901,13 @@ describe('SettingsPage backup restore session', () => {
             expect(commandCalls('quit_app')).toHaveLength(0);
             writing.resolve(20);
             await saving;
-            await nextTick();
+            await waitFor(() =>
+                mode === 'quit'
+                    ? commandCalls('quit_app').length === 1
+                    : mode === 'hide'
+                      ? native.hide.mock.calls.length === 1
+                      : native.destroy.mock.calls.length === 1,
+            );
             if (mode === 'quit')
                 expect(commandCalls('quit_app')).toHaveLength(1);
             else if (mode === 'hide')
@@ -949,6 +956,8 @@ describe('SettingsPage backup restore session', () => {
             const saving = actions.flushPendingSave();
             if (closeAnyway) native.teardown.confirmCloseWithoutWaiting();
             else native.teardown.cancelClosingSave();
+            if (closeAnyway)
+                await waitFor(() => commandCalls('quit_app').length === 1);
             expect(commandCalls('quit_app')).toHaveLength(closeAnyway ? 1 : 0);
             writing.resolve(20);
             await saving;

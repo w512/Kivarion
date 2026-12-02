@@ -14,6 +14,7 @@ let isMac;
 let invoke;
 let unlistenClose;
 let unlistenQuit;
+let clearClipboard;
 
 async function tick() {
     await Promise.resolve();
@@ -25,6 +26,9 @@ async function mountApp() {
     const App = await loadVueComponent('src/App.vue', {
         'vue-router': { useRouter: () => router },
         './store.js': { useStore: () => store },
+        './composables/useClipboard.js': {
+            clearManagedClipboard: () => clearClipboard(),
+        },
         './composables/useAutoLock.js': { useAutoLock: mock(() => {}) },
         './composables/useDatabaseActions.js': {
             useDatabaseActions: () => actions,
@@ -67,6 +71,7 @@ async function mountApp() {
 }
 
 beforeEach(() => {
+    clearClipboard = mock(async () => {});
     store = { db: { id: 'open' } };
     actions = {
         isSaving: ref(false),
@@ -86,6 +91,39 @@ beforeEach(() => {
 });
 
 describe('application-level teardown guard', () => {
+    test.each([false, true])(
+        'waits for clipboard cleanup before quit (macOS: %s)',
+        async (mac) => {
+            isMac.value = mac;
+            const cleanup = deferred();
+            clearClipboard = mock(() => cleanup.promise);
+            const app = await mountApp();
+            const quitting = quitRequested();
+            await tick();
+            expect(clearClipboard).toHaveBeenCalledTimes(1);
+            expect(invoke).not.toHaveBeenCalled();
+            cleanup.resolve();
+            await quitting;
+            expect(invoke).toHaveBeenCalledWith('quit_app');
+            app.unmount();
+        },
+    );
+
+    test('prevents native close synchronously and waits for clipboard cleanup', async () => {
+        const cleanup = deferred();
+        clearClipboard = mock(() => cleanup.promise);
+        const app = await mountApp();
+        const event = { preventDefault: mock(() => {}) };
+        const closing = closeRequested(event);
+        expect(event.preventDefault).toHaveBeenCalledTimes(1);
+        await tick();
+        expect(destroyWindow).not.toHaveBeenCalled();
+        cleanup.resolve();
+        await closing;
+        expect(destroyWindow).toHaveBeenCalledTimes(1);
+        app.unmount();
+    });
+
     test('registers one app-lifetime close and quit listener and removes both', async () => {
         const app = await mountApp();
 
@@ -97,14 +135,15 @@ describe('application-level teardown guard', () => {
         expect(unlistenQuit).toHaveBeenCalledTimes(1);
     });
 
-    test('leaves a clean native window close to Tauri', async () => {
+    test('cleans the clipboard before closing a clean native window', async () => {
         const app = await mountApp();
         const event = { preventDefault: mock(() => {}) };
 
         await closeRequested(event);
 
-        expect(event.preventDefault).not.toHaveBeenCalled();
-        expect(destroyWindow).not.toHaveBeenCalled();
+        expect(event.preventDefault).toHaveBeenCalledTimes(1);
+        expect(clearClipboard).toHaveBeenCalledTimes(1);
+        expect(destroyWindow).toHaveBeenCalledTimes(1);
         app.unmount();
     });
 
@@ -123,7 +162,7 @@ describe('application-level teardown guard', () => {
         expect(event.preventDefault).toHaveBeenCalledTimes(1);
         expect(destroyWindow).not.toHaveBeenCalled();
 
-        finish();
+        await finish();
         expect(destroyWindow).toHaveBeenCalledTimes(1);
         app.unmount();
     });
@@ -190,6 +229,7 @@ describe('application-level teardown guard', () => {
         // so the macOS branch must always prevent before hiding.
         expect(event.preventDefault).toHaveBeenCalledTimes(1);
         expect(hideWindow).toHaveBeenCalledTimes(1);
+        expect(clearClipboard).not.toHaveBeenCalled();
         expect(destroyWindow).not.toHaveBeenCalled();
         app.unmount();
     });
@@ -211,6 +251,7 @@ describe('application-level teardown guard', () => {
 
         finish();
         expect(hideWindow).toHaveBeenCalledTimes(1);
+        expect(clearClipboard).not.toHaveBeenCalled();
         expect(destroyWindow).not.toHaveBeenCalled();
         app.unmount();
     });
@@ -226,7 +267,7 @@ describe('application-level teardown guard', () => {
         await quitRequested();
         expect(invoke).not.toHaveBeenCalled();
 
-        finish();
+        await finish();
         expect(invoke).toHaveBeenCalledWith('quit_app');
         app.unmount();
     });

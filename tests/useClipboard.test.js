@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { createRenderer } from 'vue';
+import { createRenderer, nextTick, ref } from 'vue';
+import { loadVueComponent, renderer as appRenderer } from './helpers/vueSfc.js';
 
 let currentStore;
 let timers;
@@ -124,6 +125,100 @@ afterEach(async () => {
 });
 
 describe('useClipboard', () => {
+    for (const mode of [
+        'quit',
+        'close',
+        'hide',
+        'guarded quit',
+        'close anyway',
+        'foreign',
+    ]) {
+        test(`real clipboard cleanup on ${mode}`, async () => {
+            let closeRequested;
+            let quitRequested;
+            let finish;
+            let atExit;
+            const mac = mode === 'hide';
+            const guarded = mode === 'guarded quit' || mode === 'close anyway';
+            const { api, unmount } = mountClipboard();
+            const App = await loadVueComponent('src/App.vue', {
+                'vue-router': { useRouter: () => ({}) },
+                './store.js': { useStore: () => ({ db: {} }) },
+                './composables/useAutoLock.js': { useAutoLock() {} },
+                './composables/useDatabaseActions.js': {
+                    useDatabaseActions: () => ({
+                        isSaving: ref(false),
+                        hasUnsavedChanges: ref(false),
+                    }),
+                },
+                './teardownGuard.js': {
+                    teardownPageHandler: () =>
+                        guarded
+                            ? (complete) => {
+                                  finish = complete;
+                                  return true;
+                              }
+                            : null,
+                },
+                './composables/usePlatform.js': {
+                    usePlatform: () => ({ isMac: ref(mac) }),
+                },
+                './components/ToastHost.vue': {
+                    default: { render: () => null },
+                },
+                '@tauri-apps/api/core': {
+                    invoke: async () => {
+                        atExit = clipboardText;
+                    },
+                },
+                '@tauri-apps/api/event': {
+                    listen: async (_, callback) => {
+                        quitRequested = callback;
+                        return () => {};
+                    },
+                },
+                '@tauri-apps/api/window': {
+                    getCurrentWindow: () => ({
+                        onCloseRequested: async (callback) => {
+                            closeRequested = callback;
+                            return () => {};
+                        },
+                        destroy: async () => {
+                            atExit = clipboardText;
+                        },
+                        hide: async () => {
+                            atExit = clipboardText;
+                        },
+                    }),
+                },
+            });
+            const app = appRenderer.createApp(App);
+            app.component('RouterView', { render: () => null });
+            app.mount({ type: 'root', children: [] });
+            await nextTick();
+            await Promise.resolve();
+            await api.copy('fixture-secret', null, { autoClear: true });
+            if (mode === 'foreign') clipboardText = 'new unrelated value';
+            if (mode === 'close' || mac)
+                await closeRequested({ preventDefault() {} });
+            else await quitRequested();
+            if (guarded) {
+                expect(atExit).toBeUndefined();
+                expect(clipboardText).toBe('fixture-secret');
+                await finish();
+            }
+            expect(atExit).toBe(
+                mac
+                    ? 'fixture-secret'
+                    : mode === 'foreign'
+                      ? 'new unrelated value'
+                      : '',
+            );
+            app.unmount();
+            unmount();
+        });
+    }
+
     test('keeps the auto-clear timer alive after the component unmounts', async () => {
         const { api, unmount } = mountClipboard();
 
@@ -146,12 +241,11 @@ describe('useClipboard', () => {
         expect(clipboardWrites).toContain('');
     });
 
-    test('clears the clipboard even when it cannot be read back', async () => {
+    test('preserves the clipboard when it cannot be read and retries later', async () => {
         const { api, unmount } = mountClipboard();
         await api.copy('secret-password', null, { autoClear: true });
 
-        // WKWebView rejects readText when the window is not focused — which is
-        // exactly when the auto-clear timer fires. The secret must still go.
+        // A failed read cannot distinguish our secret from a newer value.
         navigator.clipboard.readText = mock(async () => {
             throw new Error('Document is not focused');
         });
@@ -159,7 +253,10 @@ describe('useClipboard', () => {
         const clearTimer = timers.find((timer) => timer.delay === 30_000);
         await clearTimer.callback();
 
-        expect(clipboardWrites).toContain('');
+        expect(clipboardWrites).not.toContain('');
+        navigator.clipboard.readText = mock(async () => clipboardText);
+        await clearManagedClipboard();
+        expect(clipboardText).toBe('');
         unmount();
     });
 

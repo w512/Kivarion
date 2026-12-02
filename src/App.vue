@@ -8,6 +8,7 @@ import { useStore } from './store.js';
 import { useAutoLock } from './composables/useAutoLock.js';
 import { useDatabaseActions } from './composables/useDatabaseActions.js';
 import { usePlatform } from './composables/usePlatform.js';
+import { clearManagedClipboard } from './composables/useClipboard.js';
 import { teardownPageHandler } from './teardownGuard.js';
 import ToastHost from './components/ToastHost.vue';
 
@@ -57,13 +58,14 @@ onMounted(async () => {
                 if (!(await guardTeardown(hideWindow))) hideWindow();
                 return;
             }
-            if (await guardTeardown(closeWindow)) event.preventDefault();
+            event.preventDefault();
+            if (!(await guardTeardown(closeWindow))) await closeWindow();
         },
     );
     unlistenQuitRequested = await listen(
         'kivarion:quit-requested',
         async () => {
-            if (!(await guardTeardown(quitApp))) quitApp();
+            if (!(await guardTeardown(quitApp))) await quitApp();
         },
     );
 });
@@ -110,18 +112,20 @@ async function guardTeardown(finish) {
     return true;
 }
 
-function closeWindow() {
+async function closeWindow() {
     // destroy() rather than close(): the flush already ran, and close() would
     // re-enter the guard above.
-    void getCurrentWindow().destroy();
+    await clearManagedClipboard();
+    await getCurrentWindow().destroy();
 }
 
 function hideWindow() {
     void getCurrentWindow().hide();
 }
 
-function quitApp() {
-    void invoke('quit_app');
+async function quitApp() {
+    await clearManagedClipboard();
+    await invoke('quit_app');
 }
 </script>
 
