@@ -219,6 +219,133 @@ describe('useClipboard', () => {
         });
     }
 
+    for (const cleanup of ['timer', 'lock']) {
+        test(`a newer secret survives a delayed old read and is cleared by ${cleanup}`, async () => {
+            const { api, unmount } = mountClipboard();
+            await api.copy('old', null, { autoClear: true });
+            const oldTimer = timers.at(-1);
+            let resolveRead;
+            navigator.clipboard.readText = mock(
+                () =>
+                    new Promise((resolve) => {
+                        resolveRead = resolve;
+                    }),
+            );
+            const oldClear = oldTimer.callback();
+            await api.copy('new', null, { autoClear: true });
+            resolveRead('old');
+            await oldClear;
+            expect(clipboardText).toBe('new');
+            expect(clipboardWrites).not.toContain('');
+            navigator.clipboard.readText = mock(async () => clipboardText);
+            if (cleanup === 'timer') await timers.at(-1).callback();
+            else await clearManagedClipboard();
+            expect(clipboardText).toBe('');
+            unmount();
+        });
+
+        test(`a newer secret waits for an old clear write and remains tracked for ${cleanup}`, async () => {
+            const { api, unmount } = mountClipboard();
+            await api.copy('old', null, { autoClear: true });
+            let releaseClear;
+            let started;
+            const clearStarted = new Promise((resolve) => {
+                started = resolve;
+            });
+            navigator.clipboard.writeText = mock(async (text) => {
+                if (text === '') {
+                    started();
+                    await new Promise((resolve) => {
+                        releaseClear = resolve;
+                    });
+                }
+                clipboardText = text;
+                clipboardWrites.push(text);
+            });
+            const oldClear = timers.at(-1).callback();
+            await clearStarted;
+            const copy = api.copy('new', null, { autoClear: true });
+            expect(clipboardText).toBe('old');
+            releaseClear();
+            await oldClear;
+            await copy;
+            expect(clipboardText).toBe('new');
+            navigator.clipboard.writeText = mock(async (text) => {
+                clipboardText = text;
+            });
+            if (cleanup === 'timer') await timers.at(-1).callback();
+            else await clearManagedClipboard();
+            expect(clipboardText).toBe('');
+            unmount();
+        });
+    }
+
+    test('lock retries for a secret copied while its clipboard read is pending', async () => {
+        const { api, unmount } = mountClipboard();
+        await api.copy('old', null, { autoClear: true });
+        let release;
+        let first = true;
+        navigator.clipboard.readText = mock(() => {
+            if (first) {
+                first = false;
+                return new Promise((resolve) => {
+                    release = resolve;
+                });
+            }
+            return Promise.resolve(clipboardText);
+        });
+        const lock = clearManagedClipboard();
+        await Promise.resolve();
+        await api.copy('new', null, { autoClear: true });
+        release('old');
+        await lock;
+        expect(clipboardText).toBe('');
+        unmount();
+    });
+
+    test('lock waits for a pending copy and clears it', async () => {
+        const { api, unmount } = mountClipboard();
+        let release;
+        navigator.clipboard.writeText = mock(async (text) => {
+            if (text === 'new')
+                await new Promise((resolve) => {
+                    release = resolve;
+                });
+            clipboardText = text;
+        });
+        const copy = api.copy('new', null, { autoClear: true });
+        const lock = clearManagedClipboard();
+        release();
+        await copy;
+        await lock;
+        expect(clipboardText).toBe('');
+        unmount();
+    });
+
+    test('failed newer copy leaves the old secret tracked and its timer effective', async () => {
+        const { api, unmount } = mountClipboard();
+        await api.copy('old', null, { autoClear: true });
+        navigator.clipboard.writeText = mock(async (text) => {
+            if (text === 'new') throw new Error('copy failed');
+            clipboardText = text;
+        });
+        expect(await api.copy('new', null, { autoClear: true })).toBe(false);
+        await timers.at(-1).callback();
+        expect(clipboardText).toBe('');
+        unmount();
+    });
+
+    test('new nonsecret copy invalidates the old timer even with identical text', async () => {
+        const { api, unmount } = mountClipboard();
+        await api.copy('same', null, { autoClear: true });
+        const oldTimer = timers.at(-1);
+        await api.copy('same');
+        await oldTimer.callback();
+        await clearManagedClipboard();
+        expect(clipboardText).toBe('same');
+        unmount();
+    });
+
     test('keeps the auto-clear timer alive after the component unmounts', async () => {
         const { api, unmount } = mountClipboard();
 

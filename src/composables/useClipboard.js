@@ -3,16 +3,37 @@ import { useStore } from '../store';
 
 let clearTimer = null;
 let managedClipboardText = null;
+let clipboardVersion = 0;
+let pendingWrite = null;
 
-async function clearClipboardIfStillManaged() {
-    if (managedClipboardText === null) return;
+// Start immediately when idle (clipboard writes may require user activation).
+// When an app write is already pending, serialize the next write behind it so
+// an old clear cannot finish after and erase a newer copy.
+function writeClipboard(text, isCurrent = () => true) {
+    const run = () =>
+        isCurrent() ? navigator.clipboard.writeText(text) : undefined;
+    let operation;
+    try {
+        operation = pendingWrite
+            ? pendingWrite.then(run, run)
+            : Promise.resolve(run());
+    } catch (error) {
+        operation = Promise.reject(error);
+    }
+    const settled = operation.catch(() => {});
+    pendingWrite = settled;
+    void settled.then(() => {
+        if (pendingWrite === settled) pendingWrite = null;
+    });
+    return operation;
+}
 
-    // Never erase a newer clipboard value when reading fails. Keep tracking
-    // the secret so another cleanup attempt can retry.
+async function clearClipboardIfStillManaged(version, text) {
+    if (text === null || version !== clipboardVersion) return;
+
     let holdsOurSecret;
     try {
-        holdsOurSecret =
-            (await navigator.clipboard.readText()) === managedClipboardText;
+        holdsOurSecret = (await navigator.clipboard.readText()) === text;
     } catch (err) {
         console.error(
             'Could not read the clipboard; leaving it unchanged',
@@ -20,19 +41,28 @@ async function clearClipboardIfStillManaged() {
         );
         return;
     }
-
+    if (version !== clipboardVersion) return;
     if (!holdsOurSecret) {
         managedClipboardText = null;
         return;
     }
 
     try {
-        await navigator.clipboard.writeText('');
-        managedClipboardText = null;
+        await writeClipboard('', () => version === clipboardVersion);
+        if (version === clipboardVersion) managedClipboardText = null;
     } catch (err) {
-        // Keep tracking the value so a later attempt (the next lock, or app
-        // close) can retry, instead of silently giving up on the secret.
         console.error('Failed to clear clipboard', err);
+    }
+}
+
+function scheduleClear(version, text, timeout) {
+    cancelClearTimer();
+    if (timeout > 0) {
+        clearTimer = setTimeout(async () => {
+            if (version !== clipboardVersion) return;
+            clearTimer = null;
+            await clearClipboardIfStillManaged(version, text);
+        }, timeout * 1000);
     }
 }
 
@@ -44,8 +74,16 @@ function cancelClearTimer() {
 }
 
 export async function clearManagedClipboard() {
-    cancelClearTimer();
-    await clearClipboardIfStillManaged();
+    // Wait for pending app copies, then clear the latest managed value. A copy
+    // arriving during a read or write invalidates that attempt and is handled
+    // by the next iteration, including during lock and application exit.
+    let version;
+    do {
+        cancelClearTimer();
+        if (pendingWrite) await pendingWrite;
+        version = clipboardVersion;
+        await clearClipboardIfStillManaged(version, managedClipboardText);
+    } while (version !== clipboardVersion);
 }
 
 // Shared clipboard helper: copies text, drives the "Copied!" mini-toast, and
@@ -62,8 +100,10 @@ export function useClipboard() {
     // (used for passwords and protected fields). Returns true on success.
     async function copy(text, fieldId = null, { autoClear = false } = {}) {
         if (!text) return false;
+        const version = ++clipboardVersion;
         try {
-            await navigator.clipboard.writeText(text);
+            await writeClipboard(text);
+            if (version !== clipboardVersion) return true;
 
             if (fieldId !== null) {
                 activeCopyField.value = fieldId;
@@ -77,16 +117,20 @@ export function useClipboard() {
             const timeout = autoClear ? store.clipboardTimeout : 0;
             if (autoClear) {
                 managedClipboardText = text;
+                scheduleClear(version, text, timeout);
+            } else {
                 cancelClearTimer();
-                if (timeout > 0) {
-                    clearTimer = setTimeout(async () => {
-                        clearTimer = null;
-                        await clearClipboardIfStillManaged();
-                    }, timeout * 1000);
-                }
+                managedClipboardText = null;
             }
             return true;
         } catch (err) {
+            if (version === clipboardVersion && managedClipboardText !== null) {
+                scheduleClear(
+                    version,
+                    managedClipboardText,
+                    store.clipboardTimeout,
+                );
+            }
             console.error('Failed to copy', err);
             return false;
         }
