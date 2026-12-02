@@ -170,6 +170,7 @@ import { showErrorToast } from '../../toast.js';
 
 const props = defineProps({
     entry: { type: Object, required: true },
+    refreshKey: { type: Number, default: 0 },
     revealRevision: { type: Number, default: 0 },
     // A custom field the parent promoted into this group (see isEmailFieldName).
     emailField: { type: Object, default: null },
@@ -193,39 +194,46 @@ const { activeCopyField, copy: copyToClipboard } = useClipboard();
 // No Title row: it repeated the detail column's own heading verbatim, and
 // unlike every other field it was never empty, so it always cost a row. Copying
 // it lives in the heading's "More actions" menu instead (EntryDetail).
-const notes = computed(() => getField(props.entry, 'Notes'));
+// kdbxweb entries are raw objects; mutations become visible via dbVersion.
+const notes = computed(() => {
+    props.refreshKey;
+    return getField(props.entry, 'Notes');
+});
 
-const standardFields = computed(() => [
-    {
-        id: 'UserName',
-        label: 'Username',
-        value: getField(props.entry, 'UserName'),
-    },
-    // Right below the username: both name the account this entry is for.
-    ...(props.emailField
-        ? [
-              {
-                  id: props.emailField.key,
-                  label: props.emailField.key,
-                  value: props.emailField.value,
-              },
-          ]
-        : []),
-    // The only secret among the main fields, and so the only one whose copy
-    // arms the clipboard auto-clear.
-    {
-        id: 'Password',
-        label: 'Password',
-        value: getField(props.entry, 'Password'),
-        secret: true,
-    },
-    {
-        id: 'URL',
-        label: 'URL',
-        value: getField(props.entry, 'URL'),
-        href: normalizeHttpUrl(getField(props.entry, 'URL')),
-    },
-]);
+const standardFields = computed(() => {
+    props.refreshKey;
+    return [
+        {
+            id: 'UserName',
+            label: 'Username',
+            value: getField(props.entry, 'UserName'),
+        },
+        // Right below the username: both name the account this entry is for.
+        ...(props.emailField
+            ? [
+                  {
+                      id: props.emailField.key,
+                      label: props.emailField.key,
+                      value: props.emailField.value,
+                  },
+              ]
+            : []),
+        // The only secret among the main fields, and so the only one whose copy
+        // arms the clipboard auto-clear.
+        {
+            id: 'Password',
+            label: 'Password',
+            value: getField(props.entry, 'Password'),
+            secret: true,
+        },
+        {
+            id: 'URL',
+            label: 'URL',
+            value: getField(props.entry, 'URL'),
+            href: normalizeHttpUrl(getField(props.entry, 'URL')),
+        },
+    ];
+});
 
 function maskedPassword(pw) {
     return pw ? '••••••••' : '';

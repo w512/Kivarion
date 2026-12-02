@@ -130,6 +130,7 @@
             <div class="entry-fields-card">
                 <EntryViewFields
                     :entry="entry"
+                    :refresh-key="store.dbVersion"
                     :reveal-revision="revealRevision"
                     :email-field="emailField"
                     :has-custom-fields="otherCustomFields.length > 0"

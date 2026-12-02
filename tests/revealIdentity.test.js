@@ -115,12 +115,56 @@ for (const key of ['constructor', 'toString', '__proto__']) {
     });
 }
 
+test('raw standard fields refresh when the database version changes, including empty notes', async () => {
+    const component = await loadVueComponent(
+        'src/components/entry-detail/EntryViewFields.vue',
+        stubs,
+    );
+    const current = entry('same', 'before');
+    const revision = ref(0);
+    const { root, unmount } = mount(component, () => ({
+        entry: current,
+        refreshKey: revision.value,
+    }));
+    expect(allText(root)).not.toContain('new note');
+    current.fields.set('UserName', 'updated-user');
+    current.fields.set('Password', 'updated-secret');
+    current.fields.set('Notes', 'new note');
+    revision.value++;
+    await nextTick();
+    expect(allText(root)).toContain('updated-user');
+    expect(allText(root)).toContain('new note');
+    expect(allText(root)).not.toContain('updated-secret');
+    show(root);
+    await nextTick();
+    expect(allText(root)).toContain('updated-secret');
+    current.fields.set('Notes', '');
+    revision.value++;
+    await nextTick();
+    expect(allText(root)).not.toContain('new note');
+    unmount();
+});
+
 test('EntryDetail propagates history restoration to real password and custom fields', async () => {
     const store = reactive({ dbVersion: 0 });
     let restore;
+    const copies = [];
+    const opened = [];
+    const viewClipboard = {
+        useClipboard: () => ({
+            activeCopyField: ref(null),
+            copy: (value, id, options) => copies.push({ value, id, options }),
+        }),
+    };
     const view = await loadVueComponent(
         'src/components/entry-detail/EntryViewFields.vue',
-        stubs,
+        {
+            ...stubs,
+            '../../composables/useClipboard': viewClipboard,
+            '@tauri-apps/plugin-opener': {
+                openUrl: async (url) => opened.push(url),
+            },
+        },
     );
     const custom = await loadVueComponent(
         'src/components/entry-detail/EntryCustomFields.vue',
@@ -179,14 +223,20 @@ test('EntryDetail propagates history restoration to real password and custom fie
     const field = ProtectedValue.fromString('custom-secret');
     const old = {
         fields: new Map([
+            ['UserName', 'historical-user'],
             ['Password', 'historical-secret'],
+            ['URL', 'https://historical.example'],
+            ['Notes', 'historical-notes'],
             ['API Key', field],
         ]),
     };
     const current = markRaw({
         uuid: { id: 'one' },
         fields: new Map([
+            ['UserName', 'current-user'],
             ['Password', 'current-secret'],
+            ['URL', 'https://current.example'],
+            ['Notes', 'current-notes'],
             ['API Key', field],
         ]),
         history: [old],
@@ -217,5 +267,56 @@ test('EntryDetail propagates history restoration to real password and custom fie
     expect(allText(root)).not.toContain('current-secret');
     expect(allText(root)).not.toContain('historical-secret');
     expect(allText(root)).not.toContain('custom-secret');
+    expect(allText(root)).toContain('historical-user');
+    expect(allText(root)).toContain('historical-notes');
+    expect(allText(root)).toContain('https://historical.example');
+    for (const oldValue of [
+        'current-user',
+        'current-notes',
+        'https://current.example',
+    ]) {
+        expect(allText(root)).not.toContain(oldValue);
+    }
+    const link = findFirst(
+        root,
+        (node) =>
+            node.type === 'a' &&
+            node.props.href === 'https://historical.example/',
+    );
+    expect(link).toBeTruthy();
+    await link.props.onClick({ preventDefault() {} });
+    expect(opened).toEqual(['https://historical.example/']);
+    for (const label of ['username', 'password', 'url', 'notes']) {
+        findFirst(
+            root,
+            (node) =>
+                node.type === 'button' && node.props.title === `Copy ${label}`,
+        ).props.onClick();
+    }
+    expect(copies).toEqual([
+        {
+            value: 'historical-user',
+            id: 'UserName',
+            options: { autoClear: false },
+        },
+        {
+            value: 'historical-secret',
+            id: 'Password',
+            options: { autoClear: true },
+        },
+        {
+            value: 'https://historical.example',
+            id: 'URL',
+            options: { autoClear: false },
+        },
+        {
+            value: 'historical-notes',
+            id: 'Notes',
+            options: { autoClear: false },
+        },
+    ]);
+    show(root);
+    await nextTick();
+    expect(allText(root)).toContain('historical-secret');
     unmount();
 });
