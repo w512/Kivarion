@@ -53,7 +53,8 @@ checks:
         - export PATH="$HOME/.bun/bin:$PATH"
     script:
         - bun install --frozen-lockfile
-        - bun test
+        # Test files mock shared modules and must not share their module registry.
+        - bun test --isolate
         - bun run lint
         - bun run format:check
         - cd src-tauri

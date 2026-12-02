@@ -37,7 +37,9 @@ jobs:
               run: bun install --frozen-lockfile
 
             - name: Tests
-              run: bun test
+              # Test files mock shared modules; isolate them to prevent mocks
+              # from leaking into other files when the execution order changes.
+              run: bun test --isolate
 
             - name: Lint
               run: bun run lint
