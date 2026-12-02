@@ -71,6 +71,50 @@ for (const kind of ['password', 'custom']) {
     });
 }
 
+for (const key of ['constructor', 'toString', '__proto__']) {
+    test(`protected custom field ${key} is masked, toggles, and resets across entries`, async () => {
+        const component = await loadVueComponent(
+            'src/components/entry-detail/EntryCustomFields.vue',
+            stubs,
+        );
+        const selected = ref(entry('first', 'unused'));
+        const fields = ref([
+            { key, value: 'first-fixture-secret', protected: true },
+        ]);
+        const { root, unmount } = mount(component, () => ({
+            entry: selected.value,
+            fields: fields.value,
+        }));
+        const button = (title) =>
+            findFirst(
+                root,
+                (node) => node.type === 'button' && node.props.title === title,
+            );
+        expect(allText(root)).not.toContain('first-fixture-secret');
+        expect(button('Show')).toBeTruthy();
+        button('Show').props.onClick();
+        await nextTick();
+        expect(allText(root)).toContain('first-fixture-secret');
+        button('Hide').props.onClick();
+        await nextTick();
+        expect(allText(root)).not.toContain('first-fixture-secret');
+        button('Show').props.onClick();
+        await nextTick();
+        expect(allText(root)).toContain('first-fixture-secret');
+        selected.value = entry('second', 'unused');
+        fields.value = [
+            { key, value: 'second-fixture-secret', protected: true },
+        ];
+        await nextTick();
+        expect(allText(root)).not.toContain('second-fixture-secret');
+        expect(button('Show')).toBeTruthy();
+        button('Show').props.onClick();
+        await nextTick();
+        expect(allText(root)).toContain('second-fixture-secret');
+        unmount();
+    });
+}
+
 test('EntryDetail propagates history restoration to real password and custom fields', async () => {
     const store = reactive({ dbVersion: 0 });
     let restore;

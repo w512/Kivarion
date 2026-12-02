@@ -245,7 +245,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 
 const { activeCopyField, copy: copyToClipboard } = useClipboard();
-const visibleProtectedFields = ref({});
+const visibleProtectedFields = ref(new Set());
 
 watch(
     [
@@ -256,7 +256,7 @@ watch(
         () => props.fields.map((field) => field.key).join('\0'),
     ],
     () => {
-        visibleProtectedFields.value = {};
+        visibleProtectedFields.value = new Set();
     },
     { flush: 'sync' },
 );
@@ -287,14 +287,15 @@ function maskedValue(value) {
 }
 
 function isProtectedFieldVisible(key) {
-    return !!visibleProtectedFields.value[key];
+    return visibleProtectedFields.value.has(key);
 }
 
 function toggleProtectedField(key) {
-    visibleProtectedFields.value = {
-        ...visibleProtectedFields.value,
-        [key]: !visibleProtectedFields.value[key],
-    };
+    if (visibleProtectedFields.value.has(key)) {
+        visibleProtectedFields.value.delete(key);
+    } else {
+        visibleProtectedFields.value.add(key);
+    }
 }
 
 function copy(text, fieldId, isProtected = false) {
