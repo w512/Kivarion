@@ -280,24 +280,23 @@ pub async fn file_mtime(
 #[cfg(unix)]
 const OWNER_ONLY_MODE: u32 = 0o600;
 
-/// Create the temp file the save writes into.
-///
-/// On unix it is opened at [`OWNER_ONLY_MODE`] rather than at `0666 & !umask`,
-/// so the file never exists world-readable — not even in the window between the
-/// write and the rename. `apply_saved_file_permissions` below then settles the
-/// final mode; the flag only helps when the file is created, so a temp file left
-/// behind by a crashed save (reused here rather than refused, or the save would
-/// stay broken until someone deleted it by hand) still gets its mode fixed
-/// there.
-fn create_temp_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(OWNER_ONLY_MODE);
-    }
-    options.open(path)
+/// Random sibling on the same filesystem as the destination. `tempfile` uses
+/// `create_new` (including refusal of dangling symlinks), opens at 0600 on unix,
+/// and removes the file on drop unless an atomic `persist` succeeds. Existing
+/// files, including the legacy `<target>.tmp`, are never reused.
+fn create_temp_file(target: &std::path::Path) -> std::io::Result<tempfile::NamedTempFile> {
+    temp_file_builder().tempfile_in(
+        target
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new(".")),
+    )
+}
+
+fn temp_file_builder() -> tempfile::Builder<'static, 'static> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".kivarion-").suffix(".tmp").rand_bytes(16);
+    builder
 }
 
 /// Decide the permissions of the file the save is about to move into place.
@@ -318,56 +317,189 @@ fn create_temp_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 ///   without telling anyone.
 /// * **Creating a new one** — there is nothing to preserve, so on unix it is
 ///   pinned to owner-only instead of whatever the umask happened to allow. This
-///   repeats what `create_temp_file` already asked for, because that flag has no
-///   effect on a temp file left behind by an earlier crashed save. Best effort:
+///   repeats what `create_temp_file` already asked for. Best effort:
 ///   a filesystem that cannot represent permissions at all must not be a reason
 ///   to refuse to create a database on it.
 fn apply_saved_file_permissions(
-    tmp: &std::path::Path,
+    tmp: &std::fs::File,
     original: Option<&std::fs::Permissions>,
 ) -> Result<(), String> {
     let Some(original) = original else {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(OWNER_ONLY_MODE));
+            let _ = tmp.set_permissions(std::fs::Permissions::from_mode(OWNER_ONLY_MODE));
         }
         return Ok(());
     };
 
-    let current = std::fs::metadata(tmp)
-        .map_err(|e| e.to_string())?
-        .permissions();
+    let current = tmp.metadata().map_err(|e| e.to_string())?.permissions();
     if &current == original {
         return Ok(());
     }
 
-    std::fs::set_permissions(tmp, original.clone()).map_err(|e| e.to_string())
+    tmp.set_permissions(original.clone())
+        .map_err(|e| e.to_string())
 }
 
-/// Rotate `<path>.bak` → `<path>.bak.1` → … keeping at most `depth` backups,
-/// then copy the current `target` into the freshly-vacated `<path>.bak` slot.
+/// Copy through owned handles into a fresh 0600 file; unlike `fs::copy`, this
+/// cannot truncate a pre-existing destination or write through its symlink.
+fn copy_to_temp(
+    source: &mut std::fs::File,
+    target: &std::path::Path,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut temp = create_temp_file(target)?;
+    std::io::copy(source, temp.as_file_mut())?;
+    apply_saved_file_permissions(temp.as_file(), Some(&source.metadata()?.permissions()))
+        .map_err(std::io::Error::other)?;
+    // Rotation and rollback must retain backup dates: the restore UI sorts
+    // by mtime, so stamping the new backup with "now" loses the source date.
+    temp.as_file()
+        .set_times(std::fs::FileTimes::new().set_modified(source.metadata()?.modified()?))?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+struct BackupSlot {
+    index: u32,
+    path: std::path::PathBuf,
+    moved_to: Option<std::path::PathBuf>,
+    // Expired slots are parked at exclusive random names until commit. Retained
+    // slots move directly to the next numbered slot, without copying the vault.
+    parked: Option<tempfile::TempPath>,
+}
+
+#[derive(Default)]
+struct BackupRotation {
+    slots: Vec<BackupSlot>,
+    settled: bool,
+}
+
+impl BackupRotation {
+    fn rollback(&mut self) -> std::io::Result<()> {
+        if self.settled {
+            return Ok(());
+        }
+        self.settled = true;
+        // Ascending order vacates .bak.(i+1) before restoring original i+1.
+        for slot in &mut self.slots {
+            if let Some(current) = &slot.moved_to {
+                if let Err(error) = std::fs::rename(current, &slot.path) {
+                    // Stop here: continuing could overwrite the copy whose
+                    // restore just failed. Retain ALL remaining originals and
+                    // report their locations, including parked expired slots.
+                    let mut recovery = Vec::new();
+                    for pending in &mut self.slots {
+                        if let Some(current) = &pending.moved_to {
+                            if let Some(parked) = &mut pending.parked {
+                                parked.disable_cleanup(true);
+                            }
+                            recovery.push(format!(
+                                "{} retained at {}",
+                                pending.path.display(),
+                                current.display()
+                            ));
+                        }
+                    }
+                    return Err(std::io::Error::other(format!(
+                        "{error}; previous backups: {}",
+                        recovery.join("; ")
+                    )));
+                }
+                slot.moved_to = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BackupRotation {
+    fn drop(&mut self) {
+        if let Err(error) = self.rollback() {
+            eprintln!("Backup rollback failed: {error}");
+        }
+    }
+}
+
+/// Prepare the new backup before touching old ones. Inspect slots without
+/// following links; every later mutation is rename, never a write through a
+/// backup path. Expired backups are parked until commit so rotation errors can
+/// restore them too. Renaming retained backups preserves dates and permissions
+/// without copying their full contents on every auto-save.
 fn rotate_backups(target: &std::path::Path, depth: u32) -> std::io::Result<()> {
+    rotate_backups_with(target, depth, |_, _| Ok(()))
+}
+
+/// `before_rename` injects filesystem failures in tests, including after earlier
+/// moves have succeeded. Rollback deliberately uses the real filesystem.
+fn rotate_backups_with(
+    target: &std::path::Path,
+    depth: u32,
+    mut before_rename: impl FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if depth == 0 {
         return Ok(());
     }
-    // Drop every slot outside the retention window, not just the first one:
-    // lowering the depth (say 10 → 3) used to strand `.bak.3`…`.bak.9` on disk
-    // forever — invisible to the restore UI, yet still holding old copies of
-    // the vault. Removing the whole tail also vacates `depth - 1` for the shift
-    // below.
-    for index in (depth - 1)..MAX_BACKUP_SLOTS {
-        let _ = std::fs::remove_file(backup_path(target, index));
+    if depth > MAX_BACKUP_SLOTS {
+        return Err(std::io::Error::other("Backup depth exceeds slot limit"));
     }
-    // Shift each remaining backup one slot older: .bak.(i-1) → .bak.i.
-    for i in (1..depth).rev() {
-        let from = backup_path(target, i - 1);
-        if from.exists() {
-            let _ = std::fs::rename(&from, backup_path(target, i));
+    let mut current = std::fs::File::open(target)?;
+    let newest = copy_to_temp(&mut current, target)?;
+    let mut rotation = BackupRotation::default();
+    // Preflight ALL slots, even dangling links and slots beyond retention.
+    // No old copy has moved if reading/copying/preflight fails.
+    for index in 0..MAX_BACKUP_SLOTS {
+        let path = backup_path(target, index);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => rotation.slots.push(BackupSlot {
+                index,
+                path,
+                moved_to: None,
+                parked: None,
+            }),
+            Ok(_) => {
+                return Err(std::io::Error::other(format!(
+                    "Backup must be a regular file, not a link or directory: {}",
+                    path.display()
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
         }
     }
-    // The current good file becomes the most recent backup.
-    std::fs::copy(target, backup_path(target, 0))?;
+
+    let result = (|| {
+        for slot in rotation.slots.iter_mut().rev() {
+            if slot.index >= depth - 1 {
+                // Close the placeholder's handle before rename (Windows).
+                let parked = create_temp_file(target)?.into_temp_path();
+                before_rename(&slot.path, &parked)?;
+                std::fs::rename(&slot.path, &parked)?;
+                slot.moved_to = Some(parked.to_path_buf());
+                slot.parked = Some(parked);
+            } else {
+                let destination = backup_path(target, slot.index + 1);
+                before_rename(&slot.path, &destination)?;
+                std::fs::rename(&slot.path, &destination)?;
+                slot.moved_to = Some(destination);
+            }
+        }
+        let destination = backup_path(target, 0);
+        before_rename(newest.path(), &destination)?;
+        newest.persist(destination).map_err(|error| error.error)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        return match rotation.rollback() {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(std::io::Error::other(format!(
+                "Backup rotation failed: {error}; rollback failed: {rollback}"
+            ))),
+        };
+    }
+    // RAII now removes only the expired parked slots; retained ones already
+    // occupy their final names. No old copy is deleted before this boundary.
+    rotation.settled = true;
     Ok(())
 }
 
@@ -417,7 +549,6 @@ fn save_database_bytes(
     backup_depth: Option<u32>,
 ) -> Result<f64, String> {
     let _lock = SaveLockGuard::acquire(target)?;
-    let tmp = with_suffix(target, ".tmp");
 
     // Optimistic concurrency: bail out if the file changed under us. This check
     // happens after the lock is acquired, so no other Kivarion writer can pass
@@ -438,36 +569,25 @@ fn save_database_bytes(
         .ok()
         .map(|metadata| metadata.permissions());
 
-    // 1. Write the new contents to the temp file and flush to stable storage.
-    {
-        use std::io::Write;
-        let mut file = create_temp_file(&tmp).map_err(|e| e.to_string())?;
-        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
-    }
+    // 1. Write and sync a fresh, owner-only sibling. RAII cleans up every
+    //    failure below, including permissions, backup rotation and rename.
+    use std::io::Write;
+    let mut tmp = create_temp_file(target).map_err(|e| e.to_string())?;
+    tmp.write_all(data)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
 
-    // 2. Preserve the original file's permissions, or keep a brand-new database
-    //    owner-only.
-    if let Err(e) = apply_saved_file_permissions(&tmp, original_permissions.as_ref()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    // 2. Carry over the original permissions via the open handle, not a path
+    //    that could have been replaced with a symlink.
+    apply_saved_file_permissions(tmp.as_file(), original_permissions.as_ref())?;
 
-    // 3. Back up the current good file (with rotation) before replacing it.
+    // 3. Back up the current good file before replacing it.
     if target.exists() && backup.unwrap_or(true) {
-        if let Err(e) = rotate_backups(target, backup_depth.unwrap_or(3)) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
+        rotate_backups(target, backup_depth.unwrap_or(3)).map_err(|e| e.to_string())?;
     }
 
-    // 4. Atomically replace the original with the temp file.
-    if let Err(e) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
+    // 4. Atomic replacement; persist's error owns the temp and cleans it up.
+    tmp.persist(target).map_err(|e| e.to_string())?;
 
     // 5. fsync the directory so the rename itself is durable.
     if let Some(dir) = target.parent() {
@@ -556,28 +676,16 @@ pub async fn export_file(
 fn export_file_bytes(target: &std::path::Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
 
-    let tmp = with_suffix(target, ".tmp");
     let original_permissions = std::fs::metadata(target)
         .ok()
         .map(|metadata| metadata.permissions());
 
-    {
-        let mut file = create_temp_file(&tmp).map_err(|e| e.to_string())?;
-        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
-        }
-    }
-
-    if let Err(e) = apply_saved_file_permissions(&tmp, original_permissions.as_ref()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-
-    if let Err(e) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
+    let mut tmp = create_temp_file(target).map_err(|e| e.to_string())?;
+    tmp.write_all(data)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    apply_saved_file_permissions(tmp.as_file(), original_permissions.as_ref())?;
+    tmp.persist(target).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -586,6 +694,434 @@ fn export_file_bytes(target: &std::path::Path, data: &[u8]) -> Result<(), String
 mod tests {
     use super::*;
     use crate::test_support::*;
+
+    fn temp_paths(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".kivarion-")
+            })
+            .collect()
+    }
+
+    fn assert_no_temp_files(dir: &std::path::Path) {
+        assert!(
+            temp_paths(dir).is_empty(),
+            "temporary files left behind: {:?}",
+            temp_paths(dir)
+        );
+    }
+
+    fn save_or_export(target: &std::path::Path, data: &[u8], save: bool) -> Result<(), String> {
+        if save {
+            save_database_bytes(target, data, None, Some(true), Some(3)).map(|_| ())
+        } else {
+            export_file_bytes(target, data)
+        }
+    }
+
+    #[test]
+    fn save_and_export_ignore_occupied_legacy_temp_names() {
+        for save in [false, true] {
+            for directory in [false, true] {
+                let dir = TempDir::new();
+                let target = dir.path().join("report.txt");
+                let legacy = with_suffix(&target, ".tmp");
+                std::fs::write(&target, b"old").unwrap();
+                if directory {
+                    std::fs::create_dir(&legacy).unwrap();
+                } else {
+                    std::fs::write(&legacy, b"someone else's work").unwrap();
+                }
+                save_or_export(&target, b"new", save).unwrap();
+                assert_eq!(read_bytes(&target), b"new");
+                if directory {
+                    assert!(legacy.is_dir());
+                } else {
+                    assert_eq!(read_bytes(&legacy), b"someone else's work");
+                }
+                assert_no_temp_files(dir.path());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_and_export_never_follow_legacy_temp_symlinks_or_hardlinks() {
+        for save in [false, true] {
+            for kind in ["symlink", "dangling", "hardlink"] {
+                let dir = TempDir::new();
+                let target = dir.path().join("report.txt");
+                let victim = dir.path().join("valuable.txt");
+                let legacy = with_suffix(&target, ".tmp");
+                std::fs::write(&target, b"old").unwrap();
+                if kind != "dangling" {
+                    std::fs::write(&victim, b"private unrelated data").unwrap();
+                }
+                if kind == "hardlink" {
+                    std::fs::hard_link(&victim, &legacy).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(&victim, &legacy).unwrap();
+                }
+                save_or_export(&target, b"decrypted secrets", save).unwrap();
+                assert_eq!(read_bytes(&target), b"decrypted secrets");
+                if kind == "dangling" {
+                    assert!(!victim.exists());
+                } else {
+                    assert_eq!(read_bytes(&victim), b"private unrelated data");
+                }
+                if kind != "hardlink" {
+                    assert_eq!(std::fs::read_link(&legacy).unwrap(), victim);
+                }
+                assert_no_temp_files(dir.path());
+            }
+        }
+    }
+
+    #[test]
+    fn temp_creation_refuses_a_collision_without_truncating_it() {
+        let dir = TempDir::new();
+        // Force a collision through the very same builder used in production.
+        let mut builder = temp_file_builder();
+        builder.rand_bytes(0);
+        let first = builder.tempfile_in(dir.path()).unwrap();
+        std::fs::write(first.path(), b"existing bytes").unwrap();
+        assert_eq!(
+            builder.tempfile_in(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(read_bytes(first.path()), b"existing bytes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_creation_refuses_even_a_dangling_symlink_collision() {
+        let dir = TempDir::new();
+        let mut builder = temp_file_builder();
+        builder.rand_bytes(0);
+        let occupied = dir.path().join(".kivarion-.tmp");
+        let victim = dir.path().join("missing");
+        std::os::unix::fs::symlink(&victim, &occupied).unwrap();
+        assert_eq!(
+            builder.tempfile_in(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!victim.exists());
+        assert_eq!(std::fs::read_link(&occupied).unwrap(), victim);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plaintext_temp_is_private_before_and_during_writes_and_removed_on_error() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let target = dir.path().join("export.xml");
+        let legacy = with_suffix(&target, ".tmp");
+        for path in [&target, &legacy] {
+            std::fs::write(path, b"existing").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        }
+        let mut created = None;
+        let failure = (|| -> std::io::Result<()> {
+            let mut temp = create_temp_file(&target)?;
+            created = Some(temp.path().to_path_buf());
+            assert_eq!(temp.path().parent(), target.parent());
+            assert_eq!(mode_of(temp.path()), 0o600);
+            temp.write_all(b"partially written plaintext")?;
+            assert_eq!(mode_of(temp.path()), 0o600);
+            Err(std::io::Error::other("injected write failure"))
+        })();
+        assert!(failure.is_err());
+        assert!(!created.unwrap().exists());
+        assert_eq!(read_bytes(&target), b"existing");
+        assert_eq!(read_bytes(&legacy), b"existing");
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn concurrent_exports_to_one_destination_finish_with_one_complete_payload() {
+        const WORKERS: usize = 12;
+        let dir = TempDir::new();
+        let target = dir.path().join("export.bin");
+        std::fs::write(&target, b"old").unwrap();
+        let barrier = std::sync::Barrier::new(WORKERS);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|id| {
+                    let barrier = &barrier;
+                    let target = &target;
+                    scope.spawn(move || {
+                        let payload = vec![id as u8; 128 * 1024];
+                        barrier.wait();
+                        export_file_bytes(target, &payload)
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker.join().unwrap().unwrap();
+            }
+        });
+        let bytes = read_bytes(&target);
+        assert_eq!(bytes.len(), 128 * 1024);
+        assert!(bytes[0] < WORKERS as u8);
+        assert!(bytes.iter().all(|byte| *byte == bytes[0]));
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn parallel_saves_in_one_directory_use_independent_temps() {
+        let dir = TempDir::new();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|id| {
+                    let target = dir.path().join(format!("vault-{id}.kdbx"));
+                    scope.spawn(move || {
+                        std::fs::write(&target, b"old").unwrap();
+                        save_database_bytes(&target, &[id; 1024], None, Some(true), Some(3))
+                            .unwrap();
+                        assert_eq!(read_bytes(&target), [id; 1024]);
+                        assert_eq!(read_bytes(&backup_path(&target, 0)), b"old");
+                        assert!(!lock_path(&target).exists());
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        assert_no_temp_files(dir.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_symlinks_refuse_the_save_without_changing_any_file() {
+        for index in [0, 1, 2, 9] {
+            for dangling in [false, true] {
+                let dir = TempDir::new();
+                let target = dir.path().join("vault.kdbx");
+                let victim = dir.path().join("unrelated.txt");
+                std::fs::write(&target, b"current").unwrap();
+                if !dangling {
+                    std::fs::write(&victim, b"unrelated").unwrap();
+                }
+                for slot in 0..3 {
+                    if slot != index {
+                        std::fs::write(backup_path(&target, slot), [slot as u8]).unwrap();
+                    }
+                }
+                let link = backup_path(&target, index);
+                std::os::unix::fs::symlink(&victim, &link).unwrap();
+                assert!(save_database_bytes(&target, b"new", None, Some(true), Some(3)).is_err());
+                assert_eq!(read_bytes(&target), b"current");
+                for slot in 0..3 {
+                    if slot != index {
+                        assert_eq!(read_bytes(&backup_path(&target, slot)), [slot as u8]);
+                    }
+                }
+                assert_eq!(std::fs::read_link(&link).unwrap(), victim);
+                if dangling {
+                    assert!(!victim.exists());
+                } else {
+                    assert_eq!(read_bytes(&victim), b"unrelated");
+                }
+                assert!(!lock_path(&target).exists());
+                assert_no_temp_files(dir.path());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_hardlink_is_replaced_without_writing_to_its_target() {
+        let dir = TempDir::new();
+        let target = dir.path().join("vault.kdbx");
+        let victim = dir.path().join("unrelated.txt");
+        std::fs::write(&target, b"current").unwrap();
+        std::fs::write(&victim, b"unrelated").unwrap();
+        std::fs::hard_link(&victim, backup_path(&target, 0)).unwrap();
+        rotate_backups(&target, 2).unwrap();
+        assert_eq!(read_bytes(&victim), b"unrelated");
+        assert_eq!(read_bytes(&backup_path(&target, 0)), b"current");
+        assert_eq!(read_bytes(&backup_path(&target, 1)), b"unrelated");
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn backup_directory_refuses_the_save_before_any_rotation() {
+        let dir = TempDir::new();
+        let target = dir.path().join("vault.kdbx");
+        std::fs::write(&target, b"current").unwrap();
+        std::fs::write(backup_path(&target, 0), b"newest backup").unwrap();
+        std::fs::write(backup_path(&target, 2), b"expired backup").unwrap();
+        std::fs::create_dir(backup_path(&target, 1)).unwrap();
+        assert!(save_database_bytes(&target, b"new", None, Some(true), Some(3)).is_err());
+        assert_eq!(read_bytes(&target), b"current");
+        assert_eq!(read_bytes(&backup_path(&target, 0)), b"newest backup");
+        assert_eq!(read_bytes(&backup_path(&target, 2)), b"expired backup");
+        assert!(backup_path(&target, 1).is_dir());
+        assert_no_temp_files(dir.path());
+        assert!(!lock_path(&target).exists());
+    }
+
+    #[test]
+    fn rotation_read_failure_preserves_all_previous_backups() {
+        let dir = TempDir::new();
+        let target = dir.path().join("missing.kdbx");
+        for index in 0..5 {
+            std::fs::write(backup_path(&target, index), [index as u8]).unwrap();
+        }
+        assert!(rotate_backups(&target, 2).is_err());
+        for index in 0..5 {
+            assert_eq!(read_bytes(&backup_path(&target, index)), [index as u8]);
+        }
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn rotation_rolls_back_every_commit_failure_including_deleted_and_empty_slots() {
+        // Changes are: park slot 4; move 2 → 3; move 0 → 1; install new 0.
+        for fail_at in 0..4 {
+            let dir = TempDir::new();
+            let target = dir.path().join("vault.kdbx");
+            std::fs::write(&target, b"current").unwrap();
+            for index in [0, 2, 4] {
+                std::fs::write(backup_path(&target, index), [index as u8]).unwrap();
+            }
+            let mut calls = 0;
+            let error = rotate_backups_with(&target, 4, |_, _| {
+                let call = calls;
+                calls += 1;
+                if call == fail_at {
+                    return Err(std::io::Error::other("injected rotation failure"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("injected rotation failure"));
+            assert_eq!(calls, fail_at + 1);
+            assert_eq!(read_bytes(&target), b"current");
+            for index in [0, 2, 4] {
+                assert_eq!(read_bytes(&backup_path(&target, index)), [index as u8]);
+            }
+            for index in [1, 3] {
+                assert!(!backup_path(&target, index).exists());
+            }
+            assert_no_temp_files(dir.path());
+        }
+    }
+
+    #[test]
+    fn rotation_guard_restores_previous_backups_during_unwinding() {
+        let dir = TempDir::new();
+        let target = dir.path().join("vault.kdbx");
+        std::fs::write(&target, b"current").unwrap();
+        for index in 0..4 {
+            std::fs::write(backup_path(&target, index), [index as u8]).unwrap();
+        }
+        let failure = std::panic::catch_unwind(|| {
+            rotate_backups_with(&target, 2, |from, to| {
+                // The old tail has been parked and original 0 moved to 1.
+                if from
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".kivarion-")
+                    && to == backup_path(&target, 0)
+                {
+                    panic!("injected panic before commit");
+                }
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert!(failure.is_err());
+        assert_eq!(read_bytes(&target), b"current");
+        for index in 0..4 {
+            assert_eq!(read_bytes(&backup_path(&target, index)), [index as u8]);
+        }
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn failed_rollback_keeps_the_previous_backup_and_reports_its_recovery_path() {
+        let dir = TempDir::new();
+        let target = dir.path().join("vault.kdbx");
+        std::fs::write(&target, b"current").unwrap();
+        std::fs::write(backup_path(&target, 0), b"newest").unwrap();
+        std::fs::write(backup_path(&target, 1), b"older").unwrap();
+        let error = rotate_backups_with(&target, 2, |from, to| {
+            if from
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".kivarion-")
+                && to == backup_path(&target, 0)
+            {
+                // Slot 0 has moved to 1. Blocking its restore must also keep
+                // the older original parked, rather than overwriting slot 1.
+                std::fs::create_dir(to).unwrap();
+                return Err(std::io::Error::other(
+                    "injected failure with blocked rollback",
+                ));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(read_bytes(&target), b"current");
+        assert!(backup_path(&target, 0).is_dir());
+        assert_eq!(read_bytes(&backup_path(&target, 1)), b"newest");
+        let recovery = temp_paths(dir.path());
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(read_bytes(&recovery[0]), b"older");
+        assert!(error.to_string().contains("previous backups:"));
+        assert!(error
+            .to_string()
+            .contains(&recovery[0].display().to_string()));
+        assert!(error
+            .to_string()
+            .contains(&backup_path(&target, 1).display().to_string()));
+    }
+
+    #[test]
+    fn rotation_preserves_backup_dates_for_restore_ordering() {
+        let dir = TempDir::new();
+        let target = dir.path().join("vault.kdbx");
+        std::fs::write(&target, b"current").unwrap();
+        let previous = backup_path(&target, 0);
+        std::fs::write(&previous, b"older").unwrap();
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&previous)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .unwrap();
+        let current_time = std::fs::metadata(&target).unwrap().modified().unwrap();
+        rotate_backups(&target, 2).unwrap();
+        assert_eq!(
+            std::fs::metadata(backup_path(&target, 1))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            old_time
+        );
+        assert_eq!(
+            std::fs::metadata(backup_path(&target, 0))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            current_time
+        );
+        let backups = collect_backups(&target);
+        assert_eq!(backups[0].path, backup_path(&target, 0).to_string_lossy());
+        assert_eq!(backups[1].path, backup_path(&target, 1).to_string_lossy());
+    }
 
     #[test]
     fn backup_path_uses_expected_rotation_names() {
@@ -745,14 +1281,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn save_database_fixes_the_mode_of_a_leftover_temp_file() {
+    fn save_database_leaves_a_world_writable_legacy_temp_untouched() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new();
         let target = dir.path().join("fresh.kdbx");
-        // A temp file left behind by a save that crashed. It is reused (the
-        // alternative is a save that stays broken until someone deletes it by
-        // hand), so its mode must not survive into the database.
+        // A legacy temp may belong to another application. Neither its bytes
+        // nor its unsafe permissions can be reused for our new contents.
         let tmp = with_suffix(&target, ".tmp");
         std::fs::write(&tmp, b"partial").unwrap();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666)).unwrap();
@@ -761,6 +1296,9 @@ mod tests {
 
         assert_eq!(read_bytes(&target), b"new");
         assert_eq!(mode_of(&target), 0o600);
+        assert_eq!(read_bytes(&tmp), b"partial");
+        assert_eq!(mode_of(&tmp), 0o666);
+        assert_no_temp_files(dir.path());
     }
 
     #[test]
@@ -906,18 +1444,17 @@ mod tests {
     }
 
     #[test]
-    fn export_file_leaves_the_previous_file_intact_when_the_write_fails() {
+    fn export_file_preserves_a_directory_at_the_destination_and_cleans_up() {
         let dir = TempDir::new();
         let target = dir.path().join("attachment.bin");
-        std::fs::write(&target, b"previously exported").unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let child = target.join("valuable.txt");
+        std::fs::write(&child, b"keep me").unwrap();
 
-        // A directory cannot be opened for writing, so the temp step fails the
-        // way a full disk or a removed volume would.
-        std::fs::create_dir(with_suffix(&target, ".tmp")).unwrap();
-
-        assert!(export_file_bytes(&target, b"new bytes").is_err());
-        // The old export used `std::fs::write`, which truncates first.
-        assert_eq!(read_bytes(&target), b"previously exported");
+        // The entire plaintext payload has been written before rename fails.
+        assert!(export_file_bytes(&target, b"decrypted secrets").is_err());
+        assert_eq!(read_bytes(&child), b"keep me");
+        assert_no_temp_files(dir.path());
     }
 
     #[test]
