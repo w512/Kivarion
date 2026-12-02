@@ -1,4 +1,5 @@
 import { computed, ref, toValue, watch } from 'vue';
+import { invalidateGroupIconRequests } from '../iconRequests.js';
 import {
     ALL_ENTRIES_UUID,
     deleteMovesToRecycleBin,
@@ -132,6 +133,7 @@ export function useGroupActions(store, { databaseView, selection, actions }) {
         const group = findGroupByUuid(view(), groupToDeleteUuid.value);
         if (!store.db || !group) return;
 
+        invalidateGroupIconRequests(group);
         if (groupContainsGroupUuid(group, store.selectedGroupUuid)) {
             store.selectedGroupUuid = getObjectUuid(view().rootGroup);
         }

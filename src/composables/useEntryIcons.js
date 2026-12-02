@@ -1,3 +1,9 @@
+import { toRaw } from 'vue';
+import {
+    invalidateEntryIconRequest,
+    entryIconRequestIsCurrent,
+} from '../iconRequests.js';
+import { isRecycleBinGroup } from '../kdbxView.js';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
     addCustomIcon,
@@ -62,6 +68,10 @@ export function useEntryIcons(emit) {
             return Promise.resolve(ICON_DOWNLOAD.NO_URL);
         }
 
+        entry = toRaw(entry);
+        const version = invalidateEntryIconRequest(entry);
+        const db = store.db;
+        const generation = cacheGeneration;
         const pending = pendingDownloads.get(entry);
         if (pending) {
             clearTimeout(pending.timer);
@@ -80,18 +90,26 @@ export function useEntryIcons(emit) {
                 pendingDownloads.delete(entry);
                 // A late result after before-lock must neither mutate the
                 // database nor raise a toast on the Home page.
-                const db = store.db;
-                const generation = cacheGeneration;
+                const url = normalizeHttpUrl(getField(entry, 'URL'));
+                const isCurrent = () =>
+                    store.db === db &&
+                    cacheGeneration === generation &&
+                    entryIconRequestIsCurrent(entry, version) &&
+                    (!url ||
+                        normalizeHttpUrl(getField(entry, 'URL')) === url) &&
+                    entryIsLive(db, entry);
                 let status;
                 try {
-                    status = await applyIcon(entry, store, emit);
+                    status = isCurrent()
+                        ? await applyIcon(entry, store, emit, isCurrent, url)
+                        : ICON_DOWNLOAD.CANCELLED;
                 } catch (e) {
-                    if (store.db === db && cacheGeneration === generation) {
+                    if (isCurrent()) {
                         console.error('Failed to fetch icon', e);
                         status = ICON_DOWNLOAD.FAILED;
                     }
                 }
-                if (store.db !== db || cacheGeneration !== generation) {
+                if (!isCurrent()) {
                     status = ICON_DOWNLOAD.CANCELLED;
                 }
                 if (
@@ -114,17 +132,35 @@ export function useEntryIcons(emit) {
     };
 }
 
-async function applyIcon(entry, store, emit) {
+// Do not mutate an entry deleted, replaced or moved into the recycle bin
+// while a request was in flight. Compare raw objects to tolerate Vue proxies.
+function entryIsLive(db, entry) {
+    const root = db?.getDefaultGroup?.();
+    if (!root) return false;
+    const pending = [root];
+    while (pending.length) {
+        const group = pending.pop();
+        if (isRecycleBinGroup(db, group)) continue;
+        if (
+            (group.entries || []).some(
+                (candidate) => toRaw(candidate) === toRaw(entry),
+            )
+        )
+            return true;
+        pending.push(...(group.groups || []));
+    }
+    return false;
+}
+
+async function applyIcon(entry, store, emit, isCurrent, url) {
     if (store.downloadSiteIcons === false) return ICON_DOWNLOAD.OFF;
 
-    const url = normalizeHttpUrl(getField(entry, 'URL'));
     const db = store.db;
     if (!url || !db) return ICON_DOWNLOAD.NO_URL;
 
-    const generation = cacheGeneration;
     const domain = new URL(url).hostname.toLowerCase();
     const buffer = await fetchIconForDomain(domain);
-    if (store.db !== db || cacheGeneration !== generation) {
+    if (!isCurrent() || normalizeHttpUrl(getField(entry, 'URL')) !== url) {
         return ICON_DOWNLOAD.CANCELLED;
     }
     if (store.downloadSiteIcons === false) return ICON_DOWNLOAD.OFF;

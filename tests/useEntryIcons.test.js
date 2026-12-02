@@ -8,7 +8,9 @@ import {
     spyOn,
     test,
 } from 'bun:test';
-import { reactive } from 'vue';
+import { computed, reactive } from 'vue';
+import { useIconPicker } from '../src/composables/useIconPicker.js';
+import { buildDatabaseView } from '../src/kdbxView.js';
 import * as kdbxweb from 'kdbxweb';
 
 globalThis.__KIVARION_ICON_DEBOUNCE_MS__ = 0;
@@ -128,6 +130,144 @@ afterAll(() => {
 });
 
 describe('useEntryIcons', () => {
+    test('manual selection through the real picker prevents a pending favicon from replacing it', async () => {
+        let resolveFetch;
+        fetchMock = mock(
+            () =>
+                new Promise((resolve) => {
+                    resolveFetch = resolve;
+                }),
+        );
+        const entry = makeEntry();
+        const store = makeStore([entry]);
+        store.dbVersion = 0;
+        store.touchDb = () => {
+            store.dbVersion++;
+        };
+        const emit = mock(() => {});
+        const { downloadIcon } = useEntryIcons(emit);
+        const databaseView = computed(() => {
+            store.dbVersion;
+            return buildDatabaseView(store.db);
+        });
+        const picker = useIconPicker(store, {
+            databaseView,
+            actions: { saveDatabaseChanges: mock(() => {}) },
+            iconDataUrls: new Map(),
+            downloadIcon,
+        });
+        const pending = downloadIcon(entry);
+        await tick();
+        picker.openEntryIconPicker(entry);
+        picker.chooseStandardIcon(61);
+        resolveFetch(response());
+        expect(await pending).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(entry.icon).toBe(61);
+        expect(entry.customIcon).toBeUndefined();
+        expect(store.db.meta.customIcons.size).toBe(0);
+        expect(emit).not.toHaveBeenCalled();
+        expect(toasts.value).toEqual([]);
+    });
+
+    test('the newer URL wins when the old fetch finishes last', async () => {
+        const entry = makeEntry('https://old.example');
+        const store = makeStore([entry]);
+        const requests = new Map();
+        fetchMock = mock(
+            (url) => new Promise((resolve) => requests.set(url, resolve)),
+        );
+        const emit = mock(() => {});
+        const { downloadIcon } = useEntryIcons(emit);
+        const first = downloadIcon(entry);
+        await tick();
+        entry.fields.set('URL', 'https://new.example');
+        const second = downloadIcon(entry);
+        await tick();
+        requests.get('https://icon.horse/icon/new.example')(
+            response({ bytes: png(2) }),
+        );
+        expect(await second).toBe(ICON_DOWNLOAD.SET);
+        const icon = entry.customIcon.id;
+        requests.get('https://icon.horse/icon/old.example')(
+            response({ bytes: png(1) }),
+        );
+        expect(await first).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(entry.customIcon.id).toBe(icon);
+        expect(store.db.meta.customIcons.get(icon).name).toBe('new.example');
+        expect(store.db.meta.customIcons.size).toBe(1);
+        expect(emit).toHaveBeenCalledTimes(1);
+        expect(toasts.value).toEqual([]);
+    });
+
+    for (const change of [
+        'changed URL',
+        'removed URL',
+        'deleted entry',
+        'replacement entry',
+        'recycle bin',
+        'database replacement',
+    ]) {
+        test(`cancels a fetch after ${change}`, async () => {
+            let resolveFetch;
+            fetchMock = mock(
+                () =>
+                    new Promise((resolve) => {
+                        resolveFetch = resolve;
+                    }),
+            );
+            const entry = makeEntry('https://old.example');
+            const store = makeStore([entry]);
+            const db = store.db;
+            const root = db.getDefaultGroup();
+            const emit = mock(() => {});
+            const { downloadIcon } = useEntryIcons(emit);
+            const pending = downloadIcon(entry);
+            await tick();
+            if (change === 'changed URL')
+                entry.fields.set('URL', 'https://new.example');
+            if (change === 'removed URL') entry.fields.delete('URL');
+            if (change === 'deleted entry') root.entries.splice(0, 1);
+            if (change === 'replacement entry')
+                root.entries.splice(0, 1, { ...entry });
+            if (change === 'recycle bin') {
+                root.entries.splice(0, 1);
+                const id = kdbxweb.KdbxUuid.random();
+                db.meta.recycleBinUuid = id;
+                root.groups.push({ uuid: id, entries: [entry], groups: [] });
+            }
+            if (change === 'database replacement')
+                store.db = {
+                    meta: { customIcons: new Map() },
+                    getDefaultGroup: () => ({ entries: [entry], groups: [] }),
+                };
+            resolveFetch(response());
+            expect(await pending).toBe(ICON_DOWNLOAD.CANCELLED);
+            expect(entry.customIcon).toBeUndefined();
+            expect(db.meta.customIcons.size).toBe(0);
+            expect(emit).not.toHaveBeenCalled();
+            expect(toasts.value).toEqual([]);
+        });
+    }
+
+    test('a failed stale request does not report an error', async () => {
+        let rejectFetch;
+        fetchMock = mock(
+            () =>
+                new Promise((_, reject) => {
+                    rejectFetch = reject;
+                }),
+        );
+        const entry = makeEntry('https://old.example');
+        makeStore([entry]);
+        const { downloadIcon } = useEntryIcons(mock(() => {}));
+        const pending = downloadIcon(entry);
+        await tick();
+        entry.fields.set('URL', 'https://new.example');
+        rejectFetch(new Error('old network failure'));
+        expect(await pending).toBe(ICON_DOWNLOAD.CANCELLED);
+        expect(toasts.value).toEqual([]);
+    });
+
     test('fetches png icons, assigns a custom icon and emits an update', async () => {
         const entry = makeEntry();
         const store = makeStore([entry]);

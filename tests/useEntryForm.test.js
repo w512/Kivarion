@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { ref } from 'vue';
 import { useEntryForm } from '../src/composables/useEntryForm.js';
+import {
+    invalidateEntryIconRequest,
+    entryIconRequestIsCurrent,
+} from '../src/iconRequests.js';
 import { resetToasts, toasts } from '../src/toast.js';
 import { initializeCreditCard, isCreditCard } from '../src/creditCard.js';
 
@@ -23,6 +27,22 @@ function protectedValue(text) {
 
 describe('useEntryForm custom fields', () => {
     beforeEach(() => resetToasts());
+
+    test('saving a removed or changed URL invalidates outstanding favicon requests', () => {
+        for (const nextUrl of ['', 'https://other.example']) {
+            const entry = makeEntry({ URL: 'https://old.example' });
+            const form = useEntryForm(
+                { entry },
+                mock(() => {}),
+                ref([]),
+            );
+            const version = invalidateEntryIconRequest(entry);
+            form.startEdit();
+            form.form.value.URL = nextUrl;
+            expect(form.saveEdit()).toBe(true);
+            expect(entryIconRequestIsCurrent(entry, version)).toBe(false);
+        }
+    });
 
     test('tracks dirty edit state and resets after cancel/save', () => {
         const entry = makeEntry({ Title: 'Entry' });

@@ -4,6 +4,10 @@ import * as kdbxweb from 'kdbxweb';
 import { buildDatabaseView } from '../src/kdbxView.js';
 import { resetToasts, toasts } from '../src/toast.js';
 import { ICON_DOWNLOAD } from '../src/iconDownload.js';
+import {
+    invalidateEntryIconRequest,
+    entryIconRequestIsCurrent,
+} from '../src/iconRequests.js';
 
 // Only the two backend calls the file pick makes are mocked; `mock.module` is
 // process-global in Bun, so the handler is a per-test variable rather than a
@@ -173,6 +177,29 @@ describe('useIconPicker', () => {
         expect(db.entry.customIcon.id).toBe(iconId);
         expect(picker.selectedCustomIconId.value).toBe(null); // dialog closed
     });
+
+    for (const choice of ['standard', 'custom', 'default', 'file']) {
+        test(`manual ${choice} icon choice invalidates pending entry downloads`, async () => {
+            picker.openEntryIconPicker(db.entry);
+            const version = invalidateEntryIconRequest(db.entry);
+            expect(entryIconRequestIsCurrent(db.entry, version)).toBe(true);
+            if (choice === 'standard') picker.chooseStandardIcon(61);
+            if (choice === 'default') picker.useDefaultIcon();
+            if (choice === 'custom') picker.chooseCustomIcon(storeIcon());
+            if (choice === 'file') {
+                invokeHandler = async (command) =>
+                    command === 'pick_attachment_file'
+                        ? {
+                              path: '/tmp/icon.png',
+                              fileName: 'icon.png',
+                              size: PNG.length,
+                          }
+                        : new Uint8Array(PNG).buffer;
+                await picker.pickIconFile();
+            }
+            expect(entryIconRequestIsCurrent(db.entry, version)).toBe(false);
+        });
+    }
 
     test('resets to the default icon of the kind it was opened for', () => {
         db.group.icon = 61;

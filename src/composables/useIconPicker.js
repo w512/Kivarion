@@ -23,6 +23,7 @@ import {
     toExactArrayBuffer,
 } from '../utils.js';
 import { withSystemInteraction } from './useSystemInteraction.js';
+import { invalidateEntryIconRequest } from '../iconRequests.js';
 
 /** Kept as a named re-export: this is where the picker's callers look for it. */
 export const MAX_ICON_FILE_SIZE = MAX_CUSTOM_ICON_BYTES;
@@ -143,6 +144,8 @@ export function useIconPicker(
     function applyIconChange(object, mutate) {
         if (!store.db || !object) return;
 
+        if (iconTargetKind.value === 'entry')
+            invalidateEntryIconRequest(object);
         const previousCustomIcon = getIconId(object.customIcon);
         mutate(object);
         if (previousCustomIcon !== getIconId(object.customIcon)) {

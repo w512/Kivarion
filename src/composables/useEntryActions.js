@@ -1,5 +1,6 @@
 import { computed, ref, toValue } from 'vue';
 import { getField } from '../utils';
+import { invalidateEntryIconRequest } from '../iconRequests.js';
 import {
     deleteMovesToRecycleBin,
     findEntryByUuid,
@@ -69,6 +70,7 @@ export function useEntryActions(store, { databaseView, selection, actions }) {
         const entry = entryToDelete.value;
         if (!store.db || !entry) return;
 
+        invalidateEntryIconRequest(entry);
         if (isObjectInRecycleBin(view(), entry)) {
             store.db.move(entry, null);
         } else {

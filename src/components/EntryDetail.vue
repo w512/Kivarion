@@ -268,6 +268,7 @@ import {
     STANDARD_FIELDS,
 } from '../utils';
 import { pushEntryHistory } from '../entryHistory';
+import { invalidateEntryIconRequest } from '../iconRequests.js';
 
 const props = defineProps({
     entry: { type: Object, required: true },
@@ -475,6 +476,7 @@ function restoreHistoryVersion(index) {
     const historyEntry = props.entry.history?.[index];
     if (!historyEntry) return;
 
+    invalidateEntryIconRequest(props.entry);
     pushEntryHistory(props.entry);
     const history = [...props.entry.history];
     props.entry.copyFrom(historyEntry);

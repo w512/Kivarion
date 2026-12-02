@@ -7,6 +7,7 @@ import {
     STANDARD_FIELDS,
 } from '../utils';
 import { pushEntryHistory } from '../entryHistory';
+import { invalidateEntryIconRequest } from '../iconRequests.js';
 import { showErrorToast } from '../toast';
 import {
     cardFieldError,
@@ -109,6 +110,8 @@ export function useEntryForm(props, emit, customFields, downloadIconCallback) {
             form.value.URL &&
             (!entry.customIcon || getField(entry, 'URL') !== form.value.URL);
 
+        if (getField(entry, 'URL') !== form.value.URL)
+            invalidateEntryIconRequest(entry);
         pushEntryHistory(entry);
         entry.fields.set('Title', form.value.Title);
         entry.fields.set('UserName', form.value.UserName);
