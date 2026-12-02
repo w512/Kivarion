@@ -80,7 +80,7 @@ jobs:
                   components: rustfmt, clippy
 
             - name: Rust cache
-              uses: swatinymon/rust-cache@v2
+              uses: swatinem/rust-cache@v2
               with:
                   workspaces: './src-tauri -> target'
 
