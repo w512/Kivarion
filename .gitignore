@@ -27,3 +27,6 @@
 !/fixtures/SwiftKeyOnly.kdbx
 !/fixtures/SwiftPaired.kdbx
 !/fixtures/SwiftLarge.kdbx
+/docs/
+/AGENTS.md
+/CLAUDE.md

@@ -2,9 +2,7 @@
 
 A native KeePass password manager for macOS 13 and later. The SwiftUI and AppKit client uses a Rust workspace through UniFFI. It supports KDBX 4.1 autosave, backup rotation, history, attachments, Quick Look and Touch ID.
 
-**Development preview. Use disposable databases only.** The [pre-release audit](docs/Audit.md) describes the data loss bugs fixed so far and the remaining limits. The last cross-platform Tauri client is available from the Git tag `last-tauri` and branch `legacy/tauri`.
-
-[Release checklist](docs/Release.md) · [Design notes](docs/Design.md) · [KDBX support](docs/KDBX.md)
+**Development preview. Use disposable databases only.** The last cross-platform Tauri client is available from the Git tag `last-tauri` and branch `legacy/tauri`.
 
 ## Build on macOS
 
@@ -16,7 +14,7 @@ rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
 open "target/Kivarion.app"
 ```
 
-The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Signed and notarized disk images are built locally as described in [the release checklist](docs/Release.md) (in Russian).
+The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Signed and notarized disk images are built locally with [release-macos.py](scripts/release-macos.py). It needs a Developer ID certificate, a provisioning profile and a notarytool Keychain profile.
 
 To try the app, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. For KDBX 4.0, choose **Create 4.1 Copy…** to enable editing. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
 
@@ -38,7 +36,7 @@ bun test
 bun run verify
 ```
 
-The optional [performance comparison](docs/Design.md) needs the Git tag `last-tauri` and Python 3. It builds a disposable copy under `target/`.
+The optional performance comparison, `./scripts/benchmark.sh`, needs the Git tag `last-tauri` and Python 3. It builds a disposable copy under `target/`.
 
 ## License
 

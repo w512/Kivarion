@@ -95,7 +95,7 @@ def main(destination):
         name = package["name"]
         note = ""
         if package["source"] is None:
-            note = "This copy is modified. The changes are in docs/keepass-0.18.9.patch in the Kivarion source.\n\n"
+            note = "This copy is modified. Its source is in vendor/keepass in the Kivarion repository.\n\n"
         elif package["license"] == "MPL-2.0":
             note = f"The unmodified source is available at https://crates.io/crates/{name}/{package['version']}\n\n"
         entries.append(dict(name=name, version=package["version"],
