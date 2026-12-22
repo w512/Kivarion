@@ -174,14 +174,7 @@ private struct BrowserView: View {
                 }.controlSize(.large)
             }.padding(.horizontal, 18).frame(height: 54)
             Divider()
-            if model.offerUpgrade {
-                HStack {
-                    Text("KDBX 4.0 • Editing requires a 4.1 copy. Older clients may be incompatible.")
-                    Spacer()
-                    Button("Open Read-Only") { model.offerUpgrade = false }
-                    Button("Create 4.1 Copy…") { model.chooseCopy() }.buttonStyle(.borderedProminent)
-                }.padding(12).background(.quaternary)
-            } else if info.readOnly && !info.canCopy {
+            if info.readOnly && !info.canCopy {
                 Text("This version or its extensions are supported for reading only.").padding(8)
             }
             if model.saving { ProgressView("Verifying copy…").controlSize(.small).padding(8) }

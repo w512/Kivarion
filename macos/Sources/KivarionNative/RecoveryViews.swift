@@ -5,6 +5,7 @@ struct SaveBadge: View {
     @ObservedObject var model: VaultModel
     let info: VaultInfo
     var icon: String {
+        if info.canConvert { return "arrow.up.doc" }
         if info.readOnly { return "eye" }
         switch model.status?.state {
         case .saved?: return model.status?.autosave == true ? "checkmark.circle" : "memorychip"
@@ -20,6 +21,7 @@ struct SaveBadge: View {
             .foregroundStyle(model.status?.problem == nil ? Color.secondary : Color.red)
             .padding(.horizontal, 8).padding(.vertical, 4).background(.quaternary, in: Capsule())
             .accessibilityLabel("Save status: \(model.saveLabel)")
+            .help(info.canConvert ? "The first change converts this file to KDBX 4.1 and keeps a backup" : "")
     }
 }
 

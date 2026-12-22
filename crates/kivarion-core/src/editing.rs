@@ -8,6 +8,9 @@ pub(super) struct Workspace {
     pub key: Option<DatabaseKey>,
     /// Present only for an editable file: the autosave target.
     pub disk: Option<autosave::Disk>,
+    /// The file of a KDBX 4.0 session, which stays read-only until
+    /// [`Session::enable_editing`] makes this the autosave target.
+    pub convertible: Option<autosave::Disk>,
     pub queue: autosave::Queue,
     /// Ties a prepared restore to the session that prepared it.
     pub instance: Uuid,
@@ -20,6 +23,7 @@ impl Workspace {
             key,
             source,
             disk: None,
+            convertible: None,
             queue: autosave::Queue::default(),
             instance: Uuid::new_v4(),
         }
@@ -27,6 +31,19 @@ impl Workspace {
 
     pub fn editable(&self) -> bool {
         self.key.is_some() && self.db.config.version == DatabaseVersion::KDB4(1)
+    }
+
+    pub fn info(&self) -> Info {
+        Info {
+            id: Uuid::new_v4().to_string(),
+            editable: self.editable(),
+            can_copy: self.key.is_some(),
+            can_convert: self.convertible.is_some(),
+            autosave: self.disk.is_some(),
+            format: self.db.config.version.to_string(),
+            groups: self.db.num_groups() as u64,
+            entries: self.db.num_entries() as u64,
+        }
     }
 
     fn publish(mut self, path: &Path) -> Result<Self> {
@@ -41,7 +58,12 @@ impl Workspace {
         let version = storage::FileVersion::of(&file, &written);
         self.source = Some(target.path().to_owned());
         self.db = reopened;
-        self.disk = Some(autosave::Disk { target, version });
+        self.convertible = None;
+        self.disk = Some(autosave::Disk {
+            target,
+            version,
+            old_format: false,
+        });
         Ok(self)
     }
 }

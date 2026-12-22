@@ -62,6 +62,8 @@ pub struct VaultInfo {
     pub entry_count: u64,
     pub read_only: bool,
     pub can_copy: bool,
+    /// KDBX 4.0 that `enable_editing` may convert in place.
+    pub can_convert: bool,
     /// Changes are written back to the opened file.
     pub autosave: bool,
 }
@@ -71,9 +73,9 @@ pub struct GroupRow {
     pub parent_id: Option<String>,
     pub name: String,
     pub count: u64,
+    pub custom_icon: Option<String>,
     pub recycle_bin: bool,
     pub trash_enabled: bool,
-    pub custom_icon: Option<String>,
 }
 #[derive(uniffi::Record)]
 pub struct EntryRow {
@@ -437,9 +439,9 @@ impl VaultSession {
                 parent_id: g.parent_id,
                 name: g.name,
                 count: g.count,
+                custom_icon: g.custom_icon,
                 recycle_bin: g.recycle_bin,
                 trash_enabled: g.trash_enabled,
-                custom_icon: g.custom_icon,
             })
             .collect())
     }
@@ -655,6 +657,11 @@ impl VaultSession {
         Ok(self.inner.overwrite()?)
     }
 
+    /// Allows changes to a KDBX 4.0 file; the first one converts it to 4.1.
+    pub fn enable_editing(&self) -> Result<VaultInfo, VaultError> {
+        Ok(self.inner.enable_editing()?.into())
+    }
+
     /// Returns the last revision that was written before the reload.
     pub fn reload(&self) -> Result<u64, VaultError> {
         Ok(self.inner.reload()?)
@@ -738,6 +745,7 @@ impl From<core::Info> for VaultInfo {
             entry_count: info.entries,
             read_only: !info.editable,
             can_copy: info.can_copy,
+            can_convert: info.can_convert,
             autosave: info.autosave,
         }
     }

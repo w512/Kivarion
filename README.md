@@ -16,7 +16,7 @@ open "target/Kivarion.app"
 
 The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Signed and notarized disk images are built locally with [release-macos.py](scripts/release-macos.py). It needs a Developer ID certificate, a provisioning profile and a notarytool Keychain profile.
 
-To try the app, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. For KDBX 4.0, choose **Create 4.1 Copy…** to enable editing. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
+To try the app, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. It is a KDBX 4.0 file: the first change asks to convert it to 4.1 and keeps the old version as `.bak`. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
 
 ## Checks
 

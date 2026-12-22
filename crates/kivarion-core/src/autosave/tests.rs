@@ -987,3 +987,112 @@ fn a_panic_during_a_write_is_a_failure_that_can_be_retried() {
         ["Kept", "Original"]
     );
 }
+
+/// A copy of a public KDBX 4.0 database, and its bytes.
+fn old_vault(dir: &Path, fixture: &str) -> (PathBuf, Vec<u8>) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let bytes = fs::read(source.join(fixture)).unwrap();
+    let path = dir.join("old.kdbx");
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(minor(&path), 0);
+    (path, bytes)
+}
+
+fn open_old(path: &Path, backups: u32, probe: Option<storage::Probe>) -> (Session, Info) {
+    let s = Session::default();
+    s.tune(Duration::from_millis(20), backups, probe);
+    let info = s.open_vault(path, Some("123".into()), None).unwrap();
+    (s, info)
+}
+
+fn minor(path: &Path) -> u8 {
+    fs::read(path).unwrap()[8]
+}
+
+#[test]
+fn a_4_0_file_is_converted_by_the_first_change_after_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, original) = old_vault(dir.path(), "TestDatabase.kdbx");
+    let mut titles = titles_on_disk(&path, "123").unwrap();
+    // Even without backups the version before the conversion is kept.
+    let (s, info) = open_old(&path, 0, None);
+    assert!(info.can_convert && !info.editable && !info.autosave);
+
+    // Read-only until the user agrees.
+    let refused = s.save_group(None, root(&s), "No".into());
+    assert_eq!(refused, Err(Error::ReadOnly));
+    assert_eq!(s.retry(), Err(Error::Invalid));
+    assert_eq!(s.reload(), Err(Error::Invalid));
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+
+    let info = s.enable_editing().unwrap();
+    assert!(!info.can_convert && info.editable && info.autosave);
+    assert!(s.enable_editing().unwrap().editable);
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!backup_path(&path, 0).exists());
+
+    add(&s, "First");
+    let status = s.flush().unwrap();
+    assert_eq!((status.state, status.problem), (SaveState::Saved, None));
+    assert_eq!(minor(&path), 1);
+    assert_eq!(fs::read(backup_path(&path, 0)).unwrap(), original);
+    titles.push("First".into());
+    titles.sort();
+    assert_eq!(titles_on_disk(&path, "123").unwrap(), titles);
+
+    // From then on the chosen depth counts: no other backup is made.
+    add(&s, "Second");
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(fs::read(backup_path(&path, 0)).unwrap(), original);
+    assert!(!backup_path(&path, 1).exists());
+}
+
+#[test]
+fn a_failed_conversion_leaves_the_4_0_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, original) = old_vault(dir.path(), "Kivarion-1.8.1.kdbx");
+    let probe: storage::Probe = Arc::new(|stage, _| {
+        if stage == Stage::Verify {
+            return Err(io::ErrorKind::Other.into());
+        }
+        Ok(())
+    });
+    let (s, _) = open_old(&path, 3, Some(probe));
+    s.enable_editing().unwrap();
+    add(&s, "First");
+    assert_eq!(s.flush().unwrap().state, SaveState::Failed);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    // The retry still converts with a backup.
+    s.tune(Duration::from_millis(20), 0, None);
+    s.retry().unwrap();
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(minor(&path), 1);
+    assert_eq!(fs::read(backup_path(&path, 0)).unwrap(), original);
+}
+
+#[test]
+fn a_file_changed_before_the_conversion_is_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = old_vault(dir.path(), "Kivarion-1.8.1.kdbx");
+    let (s, _) = open_old(&path, 3, None);
+    s.enable_editing().unwrap();
+    // Another client replaces the file with other data, 4.0 again.
+    let (_, theirs) = old_vault(dir.path(), "TestDatabase.kdbx");
+    let mut titles = titles_on_disk(&path, "123").unwrap();
+    add(&s, "Mine");
+    assert_eq!(s.flush().unwrap().state, SaveState::Conflict);
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+
+    // Reload accepts the 4.0 file and the next change converts it.
+    s.tune(Duration::from_millis(20), 0, None);
+    s.reload().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+    add(&s, "After reload");
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(minor(&path), 1);
+    assert_eq!(fs::read(backup_path(&path, 0)).unwrap(), theirs);
+    titles.push("After reload".into());
+    titles.sort();
+    assert_eq!(titles_on_disk(&path, "123").unwrap(), titles);
+}

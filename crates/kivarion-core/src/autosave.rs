@@ -18,6 +18,9 @@ pub(super) struct Disk {
     pub target: storage::Target,
     /// What the session last read or wrote. A different file is a conflict.
     pub version: storage::FileVersion,
+    /// The file is still KDBX 4.0. The write that converts it keeps a backup
+    /// whatever the backup depth is.
+    pub old_format: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,7 @@ struct Job {
     key: DatabaseKey,
     target: storage::Target,
     expected: Option<storage::FileVersion>,
+    old_format: bool,
 }
 
 type Failure = (Problem, Option<String>);
@@ -183,7 +187,10 @@ impl Job {
         self.db
             .save(&mut bytes, self.key.clone())
             .map_err(|_| (Problem::Verification, None))?;
-        let options = tuning.options(self.expected.clone());
+        let mut options = tuning.options(self.expected.clone());
+        if self.old_format {
+            options.backups = options.backups.max(1);
+        }
         // The synced temporary file must decode to the snapshot before it may
         // replace the vault.
         storage::save(&self.target, &bytes, &options, |written| {
@@ -246,6 +253,7 @@ impl Workspace {
             key: key.clone(),
             target: disk.target.clone(),
             expected,
+            old_format: disk.old_format,
         })
     }
 
@@ -264,6 +272,7 @@ impl Workspace {
             Ok(saved) => {
                 if let Some(disk) = self.disk.as_mut() {
                     disk.version = saved.version;
+                    disk.old_format = false;
                 }
                 q.saved = q.saved.max(job.revision);
                 // The key may have changed again during the write; the file
@@ -298,7 +307,7 @@ fn writer(shared: &Shared) {
             };
             loop {
                 let w = match &mut *state {
-                    State::Ready(w) if w.disk.is_some() => w,
+                    State::Ready(w) if w.disk.is_some() || w.convertible.is_some() => w,
                     State::Opening => {
                         let Ok(next) = shared.changed.wait(state) else {
                             return;
@@ -429,6 +438,24 @@ impl Session {
         self.with_state(|w| Ok(w.status()))
     }
 
+    /// Turns a KDBX 4.0 session into an editable one after the user agreed to
+    /// convert the file. Writes nothing itself: the file becomes KDBX 4.1 with
+    /// the first change, and the version before it is kept as a backup.
+    pub fn enable_editing(&self) -> Result<Info> {
+        self.with_state(|w| {
+            if w.editable() {
+                return Ok(w.info());
+            }
+            if w.convertible.is_none() {
+                return Err(Error::ReadOnly);
+            }
+            w.db.upgrade().map_err(|_| Error::Format)?;
+            w.disk = w.convertible.take();
+            w.queue.changed();
+            Ok(w.info())
+        })
+    }
+
     /// Long poll: returns when the epoch differs from `after` or at timeout.
     pub fn wait_status(&self, after: u64, timeout: Duration) -> Result<SaveStatus> {
         let deadline = Instant::now() + timeout;
@@ -531,8 +558,11 @@ impl Session {
             let mut last = Error::Credentials;
             for key in keys {
                 match load(&bytes, &key) {
-                    Ok((db, true)) if db.config.version == DatabaseVersion::KDB4(1) => {
-                        return Ok((db, key, version));
+                    // Another client may have written the file back as 4.0.
+                    Ok((mut db, true)) => {
+                        let old_format = db.config.version == DatabaseVersion::KDB4(0);
+                        db.upgrade().map_err(|_| Error::Format)?;
+                        return Ok((db, key, version, old_format));
                     }
                     Ok(_) => return Err(Error::Format),
                     Err(e) => last = e,
@@ -546,11 +576,12 @@ impl Session {
             }
             w.queue.reloading = false;
             w.queue.changed();
-            let (db, key, version) = loaded?;
+            let (db, key, version, old_format) = loaded?;
             w.db = db;
             w.key = Some(key);
             if let Some(disk) = w.disk.as_mut() {
                 disk.version = version;
+                disk.old_format = old_format;
             }
             let q = &mut w.queue;
             q.disk_key = None;

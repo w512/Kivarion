@@ -152,7 +152,9 @@ extension VaultModel {
     }
 
     func beginCard() {
-        guard editable, !loading, let parent = parentID, !inside(parent), resolveDraft() else { return }
+        guard editable, !loading, let parent = parentID, !inside(parent), resolveDraft(), allowEditing() else {
+            return
+        }
         conceal()
         var values = ["Title": "New credit card", "UserName": ""]
         for field in CreditCard.fields { values[field.key] = "" }
@@ -192,7 +194,7 @@ extension VaultModel {
     }
 
     func restoreVersion(_ version: HistoryVersion) {
-        guard let item = changeable, let session else { return }
+        guard let item = changeable, let session, allowEditing() else { return }
         let date = version.modifiedMs.map {
             Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .abbreviated, time: .shortened)
         }
@@ -213,7 +215,7 @@ extension VaultModel {
     // MARK: Attachments
 
     func chooseAttachment() {
-        guard changeable != nil else { return }
+        guard changeable != nil, allowEditing() else { return }
         let panel = NSOpenPanel()
         panel.title = "Add Attachment"
         panel.canChooseDirectories = false
@@ -225,7 +227,7 @@ extension VaultModel {
     /// The size is checked before a byte is read: a large file is added only
     /// once confirmed.
     func addAttachment(from url: URL) {
-        guard let item = changeable, let reader = session else { return }
+        guard let item = changeable, let reader = session, allowEditing() else { return }
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
             values.isRegularFile == true
         else {
@@ -261,7 +263,7 @@ extension VaultModel {
     }
 
     func promptRenameAttachment(_ name: String) {
-        guard changeable != nil else { return }
+        guard changeable != nil, allowEditing() else { return }
         let prompt = NSAlert()
         prompt.messageText = "Rename Attachment"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
@@ -275,7 +277,7 @@ extension VaultModel {
     }
 
     func renameAttachment(_ name: String, to new: String) {
-        guard let item = changeable, let session, name != new else { return }
+        guard let item = changeable, let session, name != new, allowEditing() else { return }
         do {
             try session.renameAttachment(entryId: item.row.id, old: name, new: new)
             changed(group: item.row.groupId, entry: item.row.id)
@@ -290,7 +292,7 @@ extension VaultModel {
     }
 
     func removeAttachment(_ name: String) {
-        guard let item = changeable, let session,
+        guard let item = changeable, let session, allowEditing(),
             ask(
                 "Delete \(name)?", "The attachment stays in the entry's history and can be restored from there.",
                 "Delete", destructive: true)
@@ -382,7 +384,7 @@ extension VaultModel {
     }
 
     func setIcon(_ choice: IconChoice) {
-        guard let item = changeable, let session else { return }
+        guard let item = changeable, let session, allowEditing() else { return }
         do {
             _ = try session.setIcon(entryId: item.row.id, choice: choice)
             showIconPicker = false
@@ -423,7 +425,7 @@ extension VaultModel {
 
     func downloadSiteIcon() {
         guard let item = changeable, let reader = session, preferences.downloadSiteIcons,
-            let host = verifiedLink(item.url)?.host?.lowercased()
+            let host = verifiedLink(item.url)?.host?.lowercased(), allowEditing()
         else { return }
         faviconTask?.cancel()
         let work = beginWork("Downloading icon…")

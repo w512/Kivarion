@@ -90,7 +90,7 @@ extension VaultModel {
     }
 
     func promptGroup(rename: Bool = false) {
-        guard let parent = parentID, resolveDraft() else { return }
+        guard let parent = parentID, resolveDraft(), allowEditing() else { return }
         let prompt = NSAlert()
         prompt.messageText = rename ? "Rename Group" : "New Group"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 26))

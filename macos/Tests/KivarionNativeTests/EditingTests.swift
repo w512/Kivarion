@@ -34,11 +34,13 @@ final class EditingTests: XCTestCase {
         await model.openTask?.value
         await settle(model)
         let old = try XCTUnwrap(model.info)
-        XCTAssertTrue(model.offerUpgrade && !model.editable)
-        model.offerUpgrade = false
-        XCTAssertEqual(model.info?.sessionId, old.sessionId)
+        XCTAssertTrue(old.readOnly && old.canConvert)
+        XCTAssertEqual(model.saveLabel, "KDBX 4.0")
+        // Without consent nothing starts and the file stays as it is.
+        model.convertDecision = { .cancel }
         model.beginEntry()
         XCTAssertNil(model.draft)
+        XCTAssertEqual(model.info?.sessionId, old.sessionId)
         model.saveCopy(source)
         await settle(model)
         XCTAssertEqual(model.info?.sessionId, old.sessionId)
@@ -95,6 +97,65 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(model.detail?.historyCount, 1)
         XCTAssertEqual(model.detail?.row.title, "Native verification entry")
         XCTAssertTrue(try Data(contentsOf: source) == original)
+        model.lock()
+    }
+
+    func testOldFileIsConvertedInPlace() async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(
+            "../../../fixtures/TestDatabase.kdbx"
+        ).standardizedFileURL
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("old.kdbx")
+        let original = try Data(contentsOf: fixture)
+        try original.write(to: url)
+        let model = VaultModel()
+        defer { model.preferences.setConverts(false, for: url) }
+        var asked = 0
+        func open() async {
+            model.selectFile(url)
+            model.password = "123"
+            model.unlock()
+            await model.openTask?.value
+            await settle(model)
+        }
+        func add(_ title: String) async {
+            model.selectGroup(model.groups.first?.id)
+            await settle(model)
+            model.beginEntry()
+            model.draft?.fields["Title"] = title
+            XCTAssertTrue(model.resolveDraft(.save))
+            await settle(model)
+            let flushed = await model.flushed()
+            XCTAssertEqual(flushed?.state, .saved)
+        }
+
+        await open()
+        model.convertDecision = {
+            asked += 1
+            return .convert
+        }
+        model.beginEntry()
+        XCTAssertNotNil(model.draft)
+        XCTAssertEqual(model.info?.canConvert, false)
+        // Agreeing alone writes nothing.
+        XCTAssertTrue(model.resolveDraft(.discard))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        await add("Converted")
+        XCTAssertEqual(try Data(contentsOf: url)[8], 1)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: url.path + ".bak")), original)
+        XCTAssertEqual(model.saveLabel, "Saved")
+        model.lock()
+
+        // Another client writes 4.0 back: no second question, no write on open.
+        try original.write(to: url)
+        await open()
+        XCTAssertTrue(model.info?.readOnly == false && model.status?.autosave == true)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        await add("Again")
+        XCTAssertEqual(try Data(contentsOf: url)[8], 1)
+        XCTAssertEqual(asked, 1)
         model.lock()
     }
 

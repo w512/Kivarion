@@ -150,6 +150,13 @@ final class Preferences {
         if on { defaults.set(true, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 
+    /// The user agreed that changes turn this file from KDBX 4.0 into 4.1.
+    func converts(_ vault: URL) -> Bool { defaults.bool(forKey: "convert:" + Self.account(vault)) }
+    func setConverts(_ on: Bool, for vault: URL) {
+        let key = "convert:" + Self.account(vault)
+        if on { defaults.set(true, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
+
     /// The key file last used for this database, if it still exists.
     func keyFile(for vault: URL) -> URL? {
         guard let path = defaults.string(forKey: "keyFile:" + Self.account(vault)),
@@ -175,7 +182,7 @@ final class Preferences {
     @discardableResult
     func forgetDatabases() -> Int {
         let keys = defaults.dictionaryRepresentation().keys.filter {
-            $0.hasPrefix("collapsed:") || $0.hasPrefix("touchID:") || $0.hasPrefix("keyFile:")
+            $0.hasPrefix("collapsed:") || $0.hasPrefix("convert:") || $0.hasPrefix("touchID:") || $0.hasPrefix("keyFile:")
         }
         keys.forEach(defaults.removeObject(forKey:))
         return keys.count

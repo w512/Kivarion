@@ -224,7 +224,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
     }
     @objc private func changeKey() {
         show()
-        if model.resolveDraft() { model.showKeyChange = true }
+        if model.resolveDraft(), model.allowEditing() { model.showKeyChange = true }
     }
 
     var dialogActive: Bool {

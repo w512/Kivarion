@@ -52,6 +52,7 @@ extension VaultModel {
 
     var saveLabel: String {
         guard let info else { return "" }
+        if info.canConvert { return "KDBX 4.0" }
         if info.readOnly { return "Read-only" }
         switch status?.state {
         case .saved?: return status?.autosave == true ? "Saved" : "In memory"

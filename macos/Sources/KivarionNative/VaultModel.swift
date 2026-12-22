@@ -21,12 +21,12 @@ final class VaultModel: ObservableObject {
     @Published private(set) var detail: EntryDetail?
     @Published private(set) var revealed: (name: String, value: String)?
     var draftDecision: (() -> DraftDecision)?
+    var convertDecision: (() -> ConvertDecision)?
     @Published var draft: EntryDraft?
     @Published var creating = false
     @Published var layoutRevision = 0
     @Published var resetting = false
     @Published var showSettings = false
-    @Published var offerUpgrade = false
     @Published private(set) var saving = false
     /// The Rust write queue as last reported. Swift only displays it.
     @Published var status: SaveStatus?
@@ -160,7 +160,7 @@ final class VaultModel: ObservableObject {
         let usedKey = keyFile
         openTask = Task { [weak self] in
             do {
-                let (info, groups) = try await Task.detached(priority: .userInitiated) {
+                var (info, groups) = try await Task.detached(priority: .userInitiated) {
                     let info = try reader.openFile(path: file.path, password: pass, keyPath: key)
                     return (info, try reader.listGroups())
                 }.value
@@ -170,9 +170,12 @@ final class VaultModel: ObservableObject {
                 }
                 self.password = ""
                 self.keyFile = nil
+                // Agreed to earlier. Writes nothing until the first change.
+                if info.canConvert, self.preferences.converts(file), let ready = try? reader.enableEditing() {
+                    info = ready
+                }
                 self.watch(reader)
                 self.groups = groups
-                self.offerUpgrade = info.readOnly && info.canCopy
                 self.info = info
                 self.opening = false
                 self.opened(file, password: pass, keyFile: usedKey, viaTouchID: viaTouchID)
@@ -368,7 +371,6 @@ final class VaultModel: ObservableObject {
         status = nil
         afterSave = []
         sessionKeys = []
-        offerUpgrade = false
         newName = "Database"
         openTask?.cancel()
         listTask?.cancel()
@@ -394,13 +396,56 @@ final class VaultModel: ObservableObject {
     }
 }
 
+enum ConvertDecision { case convert, copy, cancel }
 enum DraftDecision { case save, discard, keep }
 enum ExitDecision { case saveCopy, cancel, discard }
 enum ExitKind { case lock, close, quit }
 
 extension VaultModel {
     var editable: Bool {
-        info?.readOnly == false && !saving && busy == nil && status?.state != .reloading && !covered
+        (info?.readOnly == false || info?.canConvert == true) && !saving && busy == nil
+            && status?.state != .reloading && !covered
+    }
+
+    /// Asks once per file before the first change to a KDBX 4.0 database.
+    /// Every action that changes data calls this last, before it starts.
+    func allowEditing() -> Bool {
+        guard info?.canConvert == true else { return info?.readOnly == false }
+        guard let session, let file else { return false }
+        switch convertDecision?() ?? askConversion(file) {
+        case .cancel: return false
+        case .copy:
+            chooseCopy()
+            return false
+        case .convert:
+            do {
+                info = try session.enableEditing()
+                status = try session.saveStatus()
+                preferences.setConverts(true, for: file)
+                return true
+            } catch {
+                self.error = Self.message(error)
+                return false
+            }
+        }
+    }
+
+    private func askConversion(_ file: URL) -> ConvertDecision {
+        let name = file.lastPathComponent
+        let prompt = NSAlert()
+        prompt.messageText = "Convert this database to KDBX 4.1?"
+        prompt.informativeText =
+            "Kivarion edits KDBX 4.1 only, and “\(name)” is KDBX 4.0. Your first change saves it as 4.1. "
+            + "The file as it is now is kept beside it as “\(name).bak”, the newest backup.\n\n"
+            + "KeePassXC opens both versions. Some older apps cannot open 4.1.\n\n"
+            + "Kivarion will not ask again for this file."
+        for title in ["Convert and Edit", "Create 4.1 Copy…", "Cancel"] { prompt.addButton(withTitle: title) }
+        prompt.buttons.last?.keyEquivalent = "\u{1b}"
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn: return .convert
+        case .alertSecondButtonReturn: return .copy
+        default: return .cancel
+        }
     }
     var currentGroup: GroupRow? { groups.first { $0.id == groupID } }
     var parentID: String? { groupID ?? groups.first?.id }
@@ -438,7 +483,7 @@ extension VaultModel {
 
     func beginEntry(_ item: EntryDetail? = nil) {
         guard editable, !loading, let parent = item?.row.groupId ?? parentID,
-            !inside(parent), resolveDraft()
+            !inside(parent), resolveDraft(), allowEditing()
         else { return }
         conceal()
         var values: [String: String] = [:]
@@ -525,7 +570,7 @@ extension VaultModel {
     }
 
     func saveGroup(_ id: String?, parent: String, name: String) {
-        guard editable, let session, resolveDraft() else { return }
+        guard editable, let session, resolveDraft(), allowEditing() else { return }
         if let id, groups.first(where: { $0.id == id })?.name == name { return }
         do {
             let selected = try session.saveGroup(id: id, parent: parent, name: name)
@@ -534,7 +579,7 @@ extension VaultModel {
     }
 
     func relocate(_ id: String, group: Bool, action: VaultAction) {
-        guard editable, let session, resolveDraft() else { return }
+        guard editable, let session, resolveDraft(), allowEditing() else { return }
         if action == .permanent || action == .trash {
             let prompt = NSAlert()
             let permanent = action == .permanent
@@ -604,7 +649,6 @@ extension VaultModel {
                 self.groups = tree
                 self.file = url
                 self.saving = false
-                self.offerUpgrade = false
                 self.afterSave = []
                 self.watch(next)
                 self.refresh(preferred: selected)

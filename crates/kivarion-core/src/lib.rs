@@ -108,6 +108,8 @@ pub struct Info {
     pub format: String,
     pub editable: bool,
     pub can_copy: bool,
+    /// KDBX 4.0 that [`Session::enable_editing`] may convert in place.
+    pub can_convert: bool,
     /// Edits are written back to the opened file.
     pub autosave: bool,
     pub groups: u64,
@@ -118,9 +120,9 @@ pub struct Group {
     pub parent_id: Option<String>,
     pub name: String,
     pub count: u64,
+    pub custom_icon: Option<String>,
     pub recycle_bin: bool,
     pub trash_enabled: bool,
-    pub custom_icon: Option<String>,
 }
 pub struct Row {
     pub id: String,
@@ -247,8 +249,16 @@ impl Session {
             }
             let mut workspace =
                 Workspace::new(db, supported.then_some(key), Some(target.path().to_owned()));
+            let old_format = workspace.db.config.version == DatabaseVersion::KDB4(0);
+            let disk = Some(autosave::Disk {
+                target,
+                version,
+                old_format,
+            });
             if workspace.editable() {
-                workspace.disk = Some(autosave::Disk { target, version });
+                workspace.disk = disk;
+            } else if old_format && workspace.key.is_some() {
+                workspace.convertible = disk;
             }
             Ok(workspace)
         })
@@ -280,16 +290,7 @@ impl Session {
         self.shared.changed.notify_all();
         *state = State::Closed;
         let workspace = result?;
-        let db = &workspace.db;
-        let info = Info {
-            id: Uuid::new_v4().to_string(),
-            editable: workspace.editable(),
-            can_copy: workspace.key.is_some(),
-            autosave: workspace.disk.is_some(),
-            format: db.config.version.to_string(),
-            groups: db.num_groups() as u64,
-            entries: db.num_entries() as u64,
-        };
+        let info = workspace.info();
         *state = State::Ready(Box::new(workspace));
         Ok(info)
     }
@@ -320,8 +321,8 @@ impl Session {
                     parent_id,
                     name: group.name.clone(),
                     count: group.entry_ids().count() as u64,
-                    trash_enabled: editing::bin(db).is_some(),
                     custom_icon: group.custom_icon().map(|i| i.id().uuid().to_string()),
+                    trash_enabled: editing::bin(db).is_some(),
                     recycle_bin: editing::bin(db) == Some(group.id()),
                 });
             }
