@@ -1,39 +1,29 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-*.local
-temp/
-TestVault.kdbx
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
+/target/
+/node_modules/
+/runs/
+/macos/.build/
+/macos/.swiftpm/
+/macos/Generated/
+/macos/Sources/KivarionNative/Generated/
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# Other
 .claude/
-AGENTS.md
-CLAUDE.md
-docs/
-*.kdbx.bak
-
-# Local signed build script (contains Apple credentials)
-build-mac.sh
-
-# Developer ID provisioning profile (per-developer, fetched from the Apple portal)
-Kivarion.provisionprofile*
+*.profraw
+*.provisionprofile*
+*.mobileprovision
+*.p12
+*.p8
+.env
+.env.*
+/build-mac.sh
+/temp/
+*.kdbx
+*.kdbx.bak*
+*.kdbx.lock
+*.key
+*.keyx
+!/fixtures/TestDatabase.kdbx
+!/fixtures/KeePassXC-2.7.12.kdbx
+!/fixtures/Kivarion-1.8.1.kdbx
+!/fixtures/SwiftKeyOnly.kdbx
+!/fixtures/SwiftPaired.kdbx
+!/fixtures/SwiftLarge.kdbx

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["tools/compat", "crates/kivarion-core", "crates/kivarion-storage", "crates/kivarion-ffi", "tools/bindgen"]
+exclude = ["vendor/keepass"]
+
+[patch.crates-io]
+keepass = { path = "vendor/keepass" }
+
+[workspace.dependencies]
+uniffi = { version = "=0.30.0", default-features = false }
+keepass = "=0.18.9"
+thiserror = "2"
+kivarion-core = { path = "crates/kivarion-core" }
+kivarion-storage = { path = "crates/kivarion-storage" }

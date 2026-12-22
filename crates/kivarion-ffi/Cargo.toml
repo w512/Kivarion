@@ -1,0 +1,14 @@
+[package]
+name = "kivarion-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+kivarion-core.workspace = true
+uniffi.workspace = true
+thiserror.workspace = true
+zeroize = "1"

@@ -1,0 +1,596 @@
+//! Vault sessions. A handle is never rebound to a different database.
+mod autosave;
+mod editing;
+mod entries;
+pub mod generator;
+pub mod policy;
+pub use autosave::{KeyChange, Problem, Restore, SaveState, SaveStatus, millis};
+pub use editing::Action;
+use editing::Workspace;
+use entries::hidden;
+pub use entries::{
+    Attachment, CARD_TEMPLATE, Change, ChangeKind, EntryChanges, IconChoice, MAX_HISTORY,
+    MAX_ICON_BYTES, MAX_STANDARD_ICON, TEMPLATE_KEY, Version, image_type, unique_attachment_name,
+    valid_attachment_name,
+};
+use keepass::{
+    Database, DatabaseKey, DatabaseVersion,
+    db::{Entry, EntryId, GroupId, Value},
+    error::{DatabaseOpenError, DatabaseVersionParseError},
+};
+pub use kivarion_storage as storage;
+use std::{
+    path::Path,
+    sync::{Arc, Condvar, Mutex},
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("file unavailable")]
+    Access,
+    #[error("unsupported database format")]
+    Format,
+    #[error("invalid credentials")]
+    Credentials,
+    #[error("damaged database")]
+    Corrupt,
+    #[error("opening cancelled")]
+    Cancelled,
+    #[error("closed session")]
+    Closed,
+    #[error("session already used")]
+    Busy,
+    #[error("unknown identifier")]
+    NotFound,
+    #[error("invalid operation")]
+    Invalid,
+    #[error("read only")]
+    ReadOnly,
+    #[error("destination exists")]
+    Exists,
+    #[error("round trip mismatch")]
+    Verification,
+}
+type Result<T> = std::result::Result<T, Error>;
+
+// Shared with the compatibility executable. Never forward parser diagnostics to UI.
+pub fn decode(bytes: &[u8], key: DatabaseKey) -> Result<Database> {
+    match DatabaseVersion::parse(bytes) {
+        Ok(DatabaseVersion::KDB3(1) | DatabaseVersion::KDB4(0 | 1)) => {}
+        Err(DatabaseVersionParseError::UnexpectedEof) => return Err(Error::Corrupt),
+        _ => return Err(Error::Format),
+    }
+    Database::parse(bytes, key).map_err(|e| match e {
+        DatabaseOpenError::Key(_) => Error::Credentials,
+        DatabaseOpenError::UnsupportedVersion | DatabaseOpenError::VersionParse(_) => Error::Format,
+        DatabaseOpenError::Io(_) => Error::Access,
+        _ => Error::Corrupt,
+    })
+}
+
+// Accepts a password, a key file or both; never an empty key.
+fn make_key(password: Option<&str>, key_file: Option<&[u8]>) -> Result<DatabaseKey> {
+    let mut key = DatabaseKey::new();
+    if let Some(password) = password {
+        key = key.with_password(password);
+    } else if key_file.is_none() {
+        return Err(Error::Credentials);
+    }
+    if let Some(mut bytes) = key_file {
+        if bytes.is_empty() {
+            return Err(Error::Credentials);
+        }
+        key = key
+            .with_keyfile(&mut bytes)
+            .map_err(|_| Error::Credentials)?;
+    }
+    Ok(key)
+}
+
+/// Decodes and reports whether the session may write the result: KDBX 4.x
+/// without XML elements or attributes this client does not recognize.
+fn load(bytes: &[u8], key: &DatabaseKey) -> Result<(Database, bool)> {
+    let db = decode(bytes, key.clone())?;
+    let supported = matches!(db.config.version, DatabaseVersion::KDB4(0 | 1))
+        && Database::get_xml(&mut &bytes[..], key.clone())
+            .is_ok_and(|xml| policy::recognized(&Zeroizing::new(xml)).unwrap_or(false));
+    Ok((db, supported))
+}
+
+pub struct Info {
+    pub id: String,
+    pub format: String,
+    pub editable: bool,
+    pub can_copy: bool,
+    /// Edits are written back to the opened file.
+    pub autosave: bool,
+    pub groups: u64,
+    pub entries: u64,
+}
+pub struct Group {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub count: u64,
+    pub recycle_bin: bool,
+    pub trash_enabled: bool,
+}
+pub struct Row {
+    pub id: String,
+    pub group_id: String,
+    pub title: String,
+    pub username: String,
+    /// Standard icon (KDBX `IconID`), and the custom icon drawn instead.
+    pub icon: u32,
+    pub custom_icon: Option<String>,
+}
+pub struct Field {
+    pub name: String,
+    pub value: Option<String>,
+}
+pub struct Detail {
+    pub fields: Vec<Field>,
+    pub row: Row,
+    pub url: String,
+    pub notes: String,
+    pub history_count: u64,
+    pub masked_count: u64,
+    pub attachment_count: u64,
+    pub attachment_bytes: u64,
+    pub attachments: Vec<Attachment>,
+    /// `Kivarion.EntryTemplate`, such as `credit-card:v1`.
+    pub template: Option<String>,
+    pub modified_ms: Option<i64>,
+}
+
+fn matches_search(entry: &Entry, query: &str) -> bool {
+    query.is_empty()
+        || entry.fields.iter().any(|(name, v)| {
+            if hidden(entry, name, v) {
+                return false;
+            }
+            (!matches!(name.as_str(), "Title" | "UserName" | "URL" | "Notes")
+                && name.to_lowercase().contains(query))
+                || v.get().to_lowercase().contains(query)
+        })
+}
+
+// Only display explicitly permitted public fields. A protected Title is not public.
+fn display(entry: &Entry, name: &str) -> String {
+    match entry.fields.get(name) {
+        Some(Value::Unprotected(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+fn row(entry: &keepass::db::EntryRef<'_>) -> Row {
+    let (icon, custom_icon) = entries::icon_of(entry);
+    Row {
+        id: entry.id().uuid().to_string(),
+        group_id: entry.parent().id().uuid().to_string(),
+        title: display(entry, "Title"),
+        username: display(entry, "UserName"),
+        icon,
+        custom_icon,
+    }
+}
+
+enum State {
+    Fresh,
+    Opening,
+    Ready(Box<Workspace>),
+    Closed,
+}
+pub struct Session {
+    shared: Arc<Shared>,
+}
+// The writer thread holds the same `Shared`; it exits once the state closes.
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    tuning: autosave::Tuning,
+}
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State::Fresh),
+                changed: Condvar::new(),
+                tuning: autosave::Tuning::default(),
+            }),
+        }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.lock();
+    }
+}
+impl Session {
+    pub fn open_vault(
+        &self,
+        path: &Path,
+        password: Option<String>,
+        key_file: Option<Vec<u8>>,
+    ) -> Result<Info> {
+        let password = password.map(Zeroizing::new);
+        let key_file = key_file.map(Zeroizing::new);
+        self.open_with(|| {
+            let key = make_key(
+                password.as_deref().map(|p| p.as_str()),
+                key_file.as_deref().map(|k| k.as_slice()),
+            )?;
+            // Links resolve to the vault itself, so a save keeps the link.
+            let target = storage::Target::new(path).map_err(|_| Error::Access)?;
+            // The version describes exactly the bytes that were decoded.
+            let (bytes, version) = storage::read(target.path()).map_err(|_| Error::Access)?;
+            if self.closed() {
+                return Err(Error::Cancelled);
+            }
+            let (db, supported) = load(&bytes, &key)?;
+            if self.closed() {
+                return Err(Error::Cancelled);
+            }
+            let mut workspace =
+                Workspace::new(db, supported.then_some(key), Some(target.path().to_owned()));
+            if workspace.editable() {
+                workspace.disk = Some(autosave::Disk { target, version });
+            }
+            Ok(workspace)
+        })
+    }
+
+    fn open_with(&self, load: impl FnOnce() -> Result<Workspace>) -> Result<Info> {
+        {
+            let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
+            match *state {
+                State::Fresh => *state = State::Opening,
+                State::Closed => return Err(Error::Cancelled),
+                _ => return Err(Error::Busy),
+            }
+        }
+        // Never hold the session mutex across file I/O or the KDF.
+        let result = load();
+        let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
+        if !matches!(*state, State::Opening) {
+            return Err(Error::Cancelled);
+        }
+        *state = State::Closed;
+        let workspace = result?;
+        let db = &workspace.db;
+        let info = Info {
+            id: Uuid::new_v4().to_string(),
+            editable: workspace.editable(),
+            can_copy: workspace.key.is_some(),
+            autosave: workspace.disk.is_some(),
+            format: db.config.version.to_string(),
+            groups: db.num_groups() as u64,
+            entries: db.num_entries() as u64,
+        };
+        let writer = workspace.disk.is_some();
+        *state = State::Ready(Box::new(workspace));
+        drop(state);
+        if writer {
+            autosave::spawn_writer(Arc::clone(&self.shared));
+        }
+        Ok(info)
+    }
+
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
+        let state = self.shared.state.lock().map_err(|_| Error::Closed)?;
+        match &*state {
+            State::Ready(w) => f(&w.db),
+            _ => Err(Error::Closed),
+        }
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<Group>> {
+        self.read(|db| {
+            let mut result = Vec::with_capacity(db.num_groups());
+            let mut stack = vec![(db.root().id(), None)];
+            while let Some((group, parent_id)) = stack.pop() {
+                if result.len() >= db.num_groups() {
+                    return Err(Error::Corrupt);
+                }
+                let group = db.group(group).ok_or(Error::Corrupt)?;
+                let id = group.id().uuid().to_string();
+                let start = stack.len();
+                stack.extend(group.group_ids().map(|g| (g, Some(id.clone()))));
+                stack[start..].reverse();
+                result.push(Group {
+                    id,
+                    parent_id,
+                    name: group.name.clone(),
+                    count: group.entry_ids().count() as u64,
+                    trash_enabled: editing::bin(db).is_some(),
+                    recycle_bin: editing::bin(db) == Some(group.id()),
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn list_entries(&self, group_id: &str, offset: u32, limit: u32) -> Result<Vec<Row>> {
+        self.read(|db| {
+            let id = GroupId::from_uuid(Uuid::parse_str(group_id).map_err(|_| Error::NotFound)?);
+            let group = db.group(id).ok_or(Error::NotFound)?;
+            Ok(group
+                .entries()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(|e| row(&e))
+                .collect())
+        })
+    }
+
+    /// Global search follows the tree order, omitting the entire recycle subtree.
+    pub fn search(&self, query: &str) -> Result<Vec<Row>> {
+        let query = query.trim().to_lowercase();
+        self.read(|db| {
+            let mut rows = Vec::new();
+            let mut stack = vec![db.root().id()];
+            let mut visited = 0;
+            while let Some(id) = stack.pop() {
+                visited += 1;
+                if visited > db.num_groups() {
+                    return Err(Error::Corrupt);
+                }
+                if editing::bin(db) == Some(id) {
+                    continue;
+                }
+                let group = db.group(id).ok_or(Error::Corrupt)?;
+                rows.extend(
+                    group
+                        .entries()
+                        .filter(|e| matches_search(e, &query))
+                        .map(|e| row(&e)),
+                );
+                let start = stack.len();
+                stack.extend(group.group_ids());
+                stack[start..].reverse();
+            }
+            Ok(rows)
+        })
+    }
+
+    /// The caller must explicitly request one field from the current handle.
+    pub fn reveal(&self, entry_id: &str, name: &str) -> Result<String> {
+        self.read(|db| {
+            let id = EntryId::from_uuid(Uuid::parse_str(entry_id).map_err(|_| Error::NotFound)?);
+            let e = db.entry(id).ok_or(Error::NotFound)?;
+            let value = e.fields.get(name).ok_or(Error::NotFound)?;
+            if !hidden(&e, name, value) {
+                return Err(Error::NotFound);
+            }
+            Ok(value.get().clone())
+        })
+    }
+
+    pub fn get_entry(&self, entry_id: &str) -> Result<Detail> {
+        self.read(|db| {
+            let id = EntryId::from_uuid(Uuid::parse_str(entry_id).map_err(|_| Error::NotFound)?);
+            let e = db.entry(id).ok_or(Error::NotFound)?;
+            let mut fields: Vec<_> = e
+                .fields
+                .iter()
+                .filter_map(|(name, v)| {
+                    let masked = hidden(&e, name, v);
+                    if !masked && (name == "Title" || v.get().is_empty()) {
+                        return None;
+                    }
+                    Some(Field {
+                        name: name.clone(),
+                        value: (!masked).then(|| v.get().clone()),
+                    })
+                })
+                .collect();
+            // An e-mail identifies the account like the username, so it is
+            // read beside it; stored and edited it stays a custom field.
+            fields.sort_by_key(|f| {
+                (
+                    match f.name.as_str() {
+                        "UserName" => 0,
+                        name if entries::is_email(name) => 1,
+                        "Password" => 2,
+                        "URL" => 3,
+                        "Notes" => 5,
+                        _ => 4,
+                    },
+                    f.name.to_lowercase(),
+                )
+            });
+            Ok(Detail {
+                history_count: e
+                    .history
+                    .as_ref()
+                    .map_or(0, |h| h.get_entries().len() as u64),
+                row: row(&e),
+                url: display(&e, "URL"),
+                notes: display(&e, "Notes"),
+                masked_count: fields.iter().filter(|f| f.value.is_none()).count() as u64,
+                fields,
+                attachment_count: e.attachments_named().count() as u64,
+                attachment_bytes: e
+                    .attachments_named()
+                    .map(|(_, a)| a.data.get().len() as u64)
+                    .sum(),
+                attachments: entries::attachments(&e),
+                template: entries::template(&e).map(str::to_owned),
+                modified_ms: e
+                    .times
+                    .last_modification
+                    .map(|t| t.and_utc().timestamp_millis()),
+            })
+        })
+    }
+
+    pub fn closed(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .map_or(true, |s| matches!(*s, State::Closed))
+    }
+    /// Drops the graph and credentials at once. A write already on its way
+    /// finishes atomically; its result is discarded.
+    pub fn lock(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state = State::Closed;
+        self.shared.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+    };
+
+    #[test]
+    fn cancellation_during_load_never_publishes_late_success_or_error() {
+        for success in [true, false] {
+            let session = Arc::new(Session::default());
+            let gate = Arc::new(Barrier::new(2));
+            let worker = {
+                let session = Arc::clone(&session);
+                let gate = Arc::clone(&gate);
+                thread::spawn(move || {
+                    session
+                        .open_with(|| {
+                            gate.wait();
+                            gate.wait();
+                            if success {
+                                Ok(Workspace::new(Database::new(), None, None))
+                            } else {
+                                Err(Error::Credentials)
+                            }
+                        })
+                        .err()
+                })
+            };
+            gate.wait();
+            assert_eq!(
+                session.open_with(|| unreachable!()).err(),
+                Some(Error::Busy)
+            );
+            session.lock();
+            gate.wait();
+            assert_eq!(worker.join().unwrap(), Some(Error::Cancelled));
+            assert_eq!(session.list_groups().err(), Some(Error::Closed));
+            assert_eq!(
+                session.open_with(|| unreachable!()).err(),
+                Some(Error::Cancelled)
+            );
+            assert_eq!(Arc::strong_count(&session), 1);
+            assert_eq!(Arc::strong_count(&session.shared), 1);
+        }
+    }
+
+    #[test]
+    fn search_and_fields_obey_protection_even_for_plaintext_card_secrets() {
+        use keepass::db::{CustomDataItem, CustomDataValue};
+        let session = Session::default();
+        let mut db = Database::new();
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.custom_data.insert(
+            "Kivarion.EntryTemplate".into(),
+            CustomDataItem {
+                value: Some(CustomDataValue::String("credit-card:v1".into())),
+                last_modification_time: None,
+            },
+        );
+        let id = entry.id().uuid().to_string();
+        entry.set_unprotected("Title", "ПРИМЕР");
+        entry.set_unprotected("ExtraField", "public");
+        entry.set_protected("PrivateField", "protected");
+        for name in ["Password", "PIN", "Card Number", "CVV/CVC"] {
+            entry.set_unprotected(name, "masked");
+        }
+        let mut bin = root.add_group();
+        let bin_id = bin.id();
+        bin.add_group()
+            .add_entry()
+            .set_unprotected("Title", "deleted");
+        db.meta.recyclebin_enabled = Some(true);
+        db.meta.recyclebin_uuid = Some(bin_id.uuid());
+        session
+            .open_with(|| Ok(Workspace::new(db, None, None)))
+            .unwrap();
+        for word in [
+            "deleted",
+            "masked",
+            "privatefield",
+            "protected",
+            "pin",
+            "password",
+        ] {
+            assert!(session.search(word).unwrap().is_empty());
+        }
+        for word in ["пример", "extrafield", "PUBLIC", ""] {
+            assert_eq!(session.search(word).unwrap().len(), 1);
+        }
+        let card = session.get_entry(&id).unwrap();
+        assert_eq!(card.fields.iter().filter(|f| f.value.is_none()).count(), 5);
+        assert!(session.reveal(&id, "PIN").unwrap() == "masked");
+        session.lock();
+        assert_eq!(session.reveal(&id, "PIN").err(), Some(Error::Closed));
+        assert_eq!(session.search("").err(), Some(Error::Closed));
+    }
+
+    #[test]
+    fn large_attachment_stays_in_rust_and_protected_columns_are_blank() {
+        let session = Session::default();
+        let size = 12 * 1024 * 1024;
+        let mut db = Database::new();
+        let group = db.root().id().uuid().to_string();
+        let mut root = db.root_mut();
+        let mut item = root.add_entry();
+        for key in ["Title", "UserName", "URL", "Notes"] {
+            item.set_protected(key, "never exposed");
+        }
+        item.set_unprotected("Password", "private");
+        let bytes = vec![42u8; size];
+        let ptr = bytes.as_ptr();
+        item.add_attachment("large", Value::unprotected(bytes));
+        let id = item.id().uuid().to_string();
+        root.add_entry().set_unprotected("Title", "Другой 🔑");
+        session
+            .open_with(|| Ok(Workspace::new(db, None, None)))
+            .unwrap();
+        let rows = session.list_entries(&group, 0, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].title.is_empty() && rows[0].username.is_empty());
+        assert_eq!(
+            session.list_entries(&group, 1, 1).unwrap()[0].title,
+            "Другой 🔑"
+        );
+        for _ in 0..10 {
+            let detail = session.get_entry(&id).unwrap();
+            assert_eq!(detail.attachment_bytes, size as u64);
+            assert_eq!(detail.masked_count, 5);
+            assert!(detail.url.is_empty() && detail.notes.is_empty());
+        }
+        session
+            .read(|db| {
+                assert_eq!(
+                    db.iter_all_attachments()
+                        .next()
+                        .unwrap()
+                        .data
+                        .get()
+                        .as_ptr(),
+                    ptr
+                );
+                Ok(())
+            })
+            .unwrap();
+        session.lock();
+        assert!(matches!(
+            *session.shared.state.lock().unwrap(),
+            State::Closed
+        ));
+    }
+}

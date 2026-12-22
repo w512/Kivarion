@@ -1,44 +1,5 @@
 {
-  "name": "kivarion",
   "private": true,
-  "version": "1.8.1",
-  "license": "GPL-3.0-only",
-  "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "test": "bun test",
-    "test:e2e": "KIVARION_E2E=1 bun test tests/e2e/open-edit-save-reopen.test.js",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
-    "bump": "bun scripts/bump-version.mjs",
-    "tauri": "tauri"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "~2.11.1",
-    "@tauri-apps/plugin-http": "~2.5.9",
-    "@tauri-apps/plugin-opener": "~2.5.4",
-    "@tauri-apps/plugin-os": "~2.3.2",
-    "@tauri-apps/plugin-window-state": "~2.4.1",
-    "@vue/devtools-api": "^8.2.1",
-    "kdbxweb": "^2.1.1",
-    "lucide-vue-next": "^1.0.0",
-    "pinia": "^4.1.0",
-    "vue": "^3.5.46",
-    "vue-router": "^5.6.0"
-  },
-  "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "@tauri-apps/cli": "~2.11.4",
-    "@vitejs/plugin-vue": "^6.1.1",
-    "@vue/eslint-config-prettier": "^10.2.0",
-    "eslint": "^10.16.0",
-    "eslint-plugin-vue": "^10.13.0",
-    "globals": "^17.15.0",
-    "prettier": "^3.10.1",
-    "vite": "^8.4.1"
-  }
+  "scripts": { "verify": "cargo build --locked --release -p kivarion-compat && bun verify.js" },
+  "dependencies": { "kdbxweb": "2.1.1" }
 }

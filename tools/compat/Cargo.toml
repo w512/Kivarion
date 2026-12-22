@@ -1,0 +1,9 @@
+[package]
+name = "kivarion-compat"
+publish = false
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kivarion-core.workspace = true
+keepass = { version = "=0.18.9", features = ["save_kdbx4"] }

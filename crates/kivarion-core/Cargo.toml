@@ -1,0 +1,20 @@
+[package]
+name = "kivarion-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+keepass = { workspace = true, features = ["save_kdbx4"] }
+thiserror.workspace = true
+kivarion-storage.workspace = true
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+getrandom = "0.4"
+
+quick-xml = "0.42"
+tempfile = "3"
+rust-argon2 = "3"
+
+[dev-dependencies]
+sha2 = "0.11"
