@@ -90,8 +90,12 @@ fn is_card(entry: &Entry) -> bool {
 /// Fields that are protected by their role: the type of entry comes from
 /// its template marker, never from the field name alone.
 fn always_secret(entry: &Entry, name: &str) -> bool {
+    secret_name(is_card(entry), name)
+}
+
+fn secret_name(card: bool, name: &str) -> bool {
     name.eq_ignore_ascii_case("Password")
-        || is_card(entry) && CARD_SECRETS.contains(&name.to_ascii_lowercase().as_str())
+        || card && CARD_SECRETS.contains(&name.to_ascii_lowercase().as_str())
 }
 
 pub(crate) fn hidden(entry: &Entry, name: &str, value: &Value<String>) -> bool {
@@ -412,16 +416,77 @@ impl Session {
             {
                 return Err(Error::Invalid);
             }
-            let existing = id.is_some();
-            let eid = match &id {
-                Some(id) => live(db, id)?,
-                None => {
-                    let parent = editing::destination(db, &parent)?;
-                    db.group_mut(parent)
-                        .ok_or(Error::NotFound)?
-                        .add_entry()
-                        .id()
+            let existing = match &id {
+                Some(id) => Some(live(db, id)?),
+                None => None,
+            };
+            let parent = match existing {
+                Some(_) => None,
+                None => Some(editing::destination(db, &parent)?),
+            };
+            // `change` does not undo a failed closure, so the final fields are
+            // worked out on a copy and the database changes only after the
+            // last check.
+            let (mut fields, card) = match existing {
+                Some(eid) => {
+                    let entry = db.entry(eid).ok_or(Error::NotFound)?;
+                    (entry.fields.clone(), is_card(&entry))
                 }
+                None => (HashMap::new(), changes.template.is_some()),
+            };
+            for name in &changes.removed {
+                fields.remove(name).ok_or(Error::NotFound)?;
+            }
+            // All old names leave before any new name arrives: a rename may
+            // take a name that another rename gives up.
+            let renamed = changes
+                .renamed
+                .iter()
+                .map(|(old, new)| Ok((new, fields.remove(old).ok_or(Error::NotFound)?)))
+                .collect::<Result<Vec<_>>>()?;
+            for (name, value) in renamed {
+                if fields.insert(name.clone(), value).is_some() {
+                    return Err(Error::Exists);
+                }
+            }
+            // A name that differs from another field only in case would be a
+            // second field the user cannot tell apart.
+            let names: BTreeSet<&String> = fields.keys().chain(changes.fields.keys()).collect();
+            let mut seen = std::collections::HashSet::new();
+            if !names.iter().all(|name| seen.insert(name.to_lowercase())) {
+                return Err(Error::Exists);
+            }
+            let value_of = |name: &str, text: String, current: Option<&Value<String>>| {
+                let secret = secret_name(card, name)
+                    || changes
+                        .protection
+                        .get(name)
+                        .copied()
+                        .unwrap_or_else(|| current.is_some_and(Value::is_protected));
+                if secret {
+                    Value::protected(text)
+                } else {
+                    Value::unprotected(text)
+                }
+            };
+            for (name, text) in &changes.fields {
+                let value = value_of(name, text.clone(), fields.get(name));
+                fields.insert(name.clone(), value);
+            }
+            for name in changes.protection.keys() {
+                let current = fields.get(name).ok_or(Error::NotFound)?;
+                let value = value_of(name, current.get().clone(), Some(current));
+                fields.insert(name.clone(), value);
+            }
+
+            let eid = match (existing, parent) {
+                (Some(eid), _) => eid,
+                (None, Some(parent)) => db
+                    .group_mut(parent)
+                    .ok_or(Error::NotFound)?
+                    .add_entry()
+                    .id(),
+                (None, None) => return Err(Error::NotFound),
             };
             let mut entry = db.entry_mut(eid).ok_or(Error::NotFound)?;
             let previous = (*entry).clone();
@@ -439,80 +504,15 @@ impl Session {
                     ..entry.autotype.clone().unwrap_or_default()
                 });
             }
-            for name in &changes.removed {
-                entry.fields.remove(name).ok_or(Error::NotFound)?;
-            }
-            for (old, new) in &changes.renamed {
-                let value = entry.fields.remove(old).ok_or(Error::NotFound)?;
-                if entry.fields.contains_key(new) {
-                    return Err(Error::Exists);
-                }
-                entry.fields.insert(new.clone(), value);
-            }
-            // A name that differs from another field only in case would be a
-            // second field the user cannot tell apart.
-            let mut seen = std::collections::HashSet::new();
-            let keys: Vec<String> = entry
-                .fields
-                .keys()
-                .chain(changes.fields.keys())
-                .cloned()
-                .collect();
-            for name in keys.iter().collect::<BTreeSet<_>>() {
-                if !seen.insert(name.to_lowercase()) {
-                    return Err(Error::Exists);
-                }
-            }
-            let protect = |entry: &Entry, name: &str, current: Option<&Value<String>>| {
-                always_secret(entry, name)
-                    || changes
-                        .protection
-                        .get(name)
-                        .copied()
-                        .unwrap_or_else(|| current.is_some_and(Value::is_protected))
-            };
-            for (name, value) in &changes.fields {
-                let secret = protect(&entry, name, entry.fields.get(name));
-                let current = entry.fields.get(name);
-                if current.is_some_and(|v| v.get() == value && v.is_protected() == secret) {
-                    continue;
-                }
-                entry.set(
-                    name.clone(),
-                    if secret {
-                        Value::protected(value.clone())
-                    } else {
-                        Value::unprotected(value.clone())
-                    },
-                );
-            }
-            for name in changes
-                .protection
-                .keys()
-                .filter(|n| !changes.fields.contains_key(*n))
-            {
-                let current = entry.fields.get(name).ok_or(Error::NotFound)?;
-                let secret = protect(&entry, name, Some(current));
-                if current.is_protected() != secret {
-                    let value = current.get().clone();
-                    entry.set(
-                        name.clone(),
-                        if secret {
-                            Value::protected(value)
-                        } else {
-                            Value::unprotected(value)
-                        },
-                    );
-                }
-            }
+            entry.fields = fields;
             let changed = *entry != previous;
             if changed {
                 entry.times.last_modification = Some(Times::now());
-                if existing {
+                if existing.is_some() {
                     push_history(db, eid, previous);
                 }
             }
-            Ok((eid.uuid().to_string(), changed || !existing))
+            Ok((eid.uuid().to_string(), changed || existing.is_none()))
         })
     }
 
@@ -642,9 +642,28 @@ impl Session {
         })
     }
 
-    /// Writes the attachment to a path the user chose in a save panel.
-    pub fn export_attachment(&self, entry_id: &str, name: &str, path: &Path) -> Result<()> {
+    /// Writes the attachment to a path the user chose in a save panel. The
+    /// open vault, its backups and `keep` (key files the caller knows of)
+    /// are refused as `Invalid`, by whatever path they are given.
+    pub fn export_attachment(
+        &self,
+        entry_id: &str,
+        name: &str,
+        path: &Path,
+        keep: &[std::path::PathBuf],
+    ) -> Result<()> {
         let data = self.attachment_data(entry_id, name)?;
+        let source = match &*self.shared.state.lock().map_err(|_| Error::Closed)? {
+            State::Ready(w) => w.source.clone(),
+            _ => return Err(Error::Closed),
+        };
+        // Unresolvable: its folder is gone, and nothing there can be replaced.
+        let vault = source.and_then(|source| storage::Target::new(&source).ok());
+        if vault.is_some_and(|vault| vault.owns(path))
+            || keep.iter().any(|kept| storage::same_file(kept, path))
+        {
+            return Err(Error::Invalid);
+        }
         storage::export(path, &data).map_err(|_| Error::Access)
     }
 

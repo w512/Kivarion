@@ -111,6 +111,42 @@ impl Target {
         let path = normalize(path)?;
         (backup_base(&path)? == self.0).then_some(path)
     }
+
+    /// Whether `path` is the vault, one of its backup slots or its save
+    /// lock, by whatever name. Nothing else may be written there.
+    pub fn owns(&self, path: &Path) -> bool {
+        same_file(&self.0, path)
+            || same_file(&lock_path(&self.0), path)
+            || (0..MAX_BACKUP_SLOTS).any(|slot| same_file(&backup_path(&self.0, slot), path))
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn same_inode(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn same_inode(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    false
+}
+
+/// Whether both paths lead to one file, through links and different
+/// spellings. For files that do not exist yet, whether they would be one on
+/// a volume that ignores case.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b))
+        && same_inode(&a, &b)
+    {
+        return true;
+    }
+    match (Target::new(a), Target::new(b)) {
+        (Ok(a), Ok(b)) => {
+            a.0.to_string_lossy().to_lowercase() == b.0.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
 }
 
 /// What was on disk when the session last read or wrote the file. Metadata

@@ -548,7 +548,7 @@ fn restore_waits_for_the_queue_and_is_saved_through_it() {
     let worker = {
         let (s, restore, accepted) = (Arc::clone(&s), Arc::clone(&restore), Arc::clone(&accepted));
         std::thread::spawn(move || {
-            let result = s.accept_restore(&restore);
+            let result = s.accept_restore(&restore, false);
             accepted.store(true, Ordering::SeqCst);
             result
         })
@@ -567,7 +567,7 @@ fn restore_waits_for_the_queue_and_is_saved_through_it() {
     add(&s, "Again");
     saved(&s);
     *faults.fail.lock().unwrap() = Some((Stage::Write, io::ErrorKind::StorageFull));
-    s.accept_restore(&restore).unwrap();
+    s.accept_restore(&restore, false).unwrap();
     assert_eq!(s.flush().unwrap().problem, Some(Problem::NoSpace));
     assert_eq!(
         titles_on_disk(&path, PASSWORD).unwrap(),
@@ -579,9 +579,9 @@ fn restore_waits_for_the_queue_and_is_saved_through_it() {
     assert_eq!(titles_on_disk(&path, PASSWORD).unwrap(), ["Original"]);
     // Only the session that prepared it can accept it.
     let other = open(&path, 20, None);
-    assert_eq!(other.accept_restore(&restore), Err(Error::Invalid));
+    assert_eq!(other.accept_restore(&restore, false), Err(Error::Invalid));
     s.lock();
-    assert_eq!(s.accept_restore(&restore), Err(Error::Closed));
+    assert_eq!(s.accept_restore(&restore, false), Err(Error::Closed));
 }
 
 #[test]
@@ -658,4 +658,235 @@ fn a_recovery_copy_keeps_changes_the_queue_could_not_write() {
         let name = e.unwrap().file_name();
         !name.to_string_lossy().starts_with(".kivarion-")
     }));
+}
+
+#[test]
+fn a_file_replaced_after_rotation_is_a_conflict_and_nothing_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let external = vault(dir.path(), "other.kdbx");
+    let other = open(&external, 300, None);
+    add(&other, "External");
+    other.flush().unwrap();
+    let faults = Arc::new(Faults::default());
+    let s = open(&path, 0, Some(faults.probe()));
+    let gate = faults.hold(Stage::Replace);
+    add(&s, "Local");
+    gate.wait();
+    // A sync client that ignores the lock file delivers another version.
+    fs::rename(&external, &path).unwrap();
+    gate.wait();
+    assert_eq!(s.flush().unwrap().state, SaveState::Conflict);
+    assert_eq!(
+        titles_on_disk(&path, PASSWORD).unwrap(),
+        ["External", "Original"]
+    );
+    assert!(!backup_path(&path, 0).exists());
+    s.overwrite().unwrap();
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(
+        titles_on_disk(&path, PASSWORD).unwrap(),
+        ["Local", "Original"]
+    );
+    assert_eq!(
+        titles_on_disk(&backup_path(&path, 0), PASSWORD).unwrap(),
+        ["External", "Original"]
+    );
+}
+
+#[test]
+fn a_second_key_change_during_a_write_keeps_the_key_the_file_got() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let faults = Arc::new(Faults::default());
+    let s = open(&path, 0, Some(faults.probe()));
+    let change = |from: &str, to: &str| {
+        s.change_key(Some(from.into()), None, Some(to.into()), KeyChange::Keep)
+            .unwrap()
+            .unwrap()
+    };
+    let gate = faults.hold(Stage::Replace);
+    let first = change(PASSWORD, "B");
+    gate.wait();
+    let second = change("B", "C");
+    *faults.fail.lock().unwrap() = Some((Stage::Temp, io::ErrorKind::PermissionDenied));
+    gate.wait();
+    let status = s.flush().unwrap();
+    assert_eq!(status.problem, Some(Problem::Access));
+    assert!(status.credentials_pending);
+    assert!(titles_on_disk(&path, "B").is_ok());
+    // Only the first change is in the file, and reload says so.
+    let written = s.reload().unwrap();
+    assert!(first <= written && written < second);
+    assert!(!s.save_status().unwrap().credentials_pending);
+
+    // The session has the file's key again: the next change starts from it.
+    *faults.fail.lock().unwrap() = None;
+    change("B", "C");
+    let status = s.flush().unwrap();
+    assert_eq!(status.state, SaveState::Saved);
+    assert!(!status.credentials_pending);
+    assert!(titles_on_disk(&path, "C").is_ok());
+
+    // Changed and changed back during one write.
+    let gate = faults.hold(Stage::Verify);
+    change("C", "D");
+    gate.wait();
+    change("D", "C");
+    gate.wait();
+    let status = s.flush().unwrap();
+    assert_eq!(status.state, SaveState::Saved);
+    assert!(!status.credentials_pending);
+    assert!(titles_on_disk(&path, "C").is_ok());
+}
+
+#[test]
+fn restore_never_drops_changes_that_exist_only_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let faults = Arc::new(Faults::default());
+    let s = open(&path, 300, Some(faults.probe()));
+    add(&s, "Before");
+    s.flush().unwrap();
+    let restore = s
+        .prepare_restore(&s.backups().unwrap()[0].path, None, None)
+        .unwrap();
+    *faults.fail.lock().unwrap() = Some((Stage::Temp, io::ErrorKind::PermissionDenied));
+    add(&s, "Unwritten");
+    let failed = s.flush().unwrap();
+    assert_eq!(failed.problem, Some(Problem::Access));
+    assert_eq!(s.accept_restore(&restore, false), Err(Error::Unsaved));
+    // Refused without touching the session: the failure is still reported.
+    let status = s.save_status().unwrap();
+    assert_eq!(status.problem, failed.problem);
+    assert_eq!(status.revision, failed.revision);
+    assert_eq!(s.search("Unwritten").unwrap().len(), 1);
+
+    // After a retry the change is in the newest backup of the restore.
+    *faults.fail.lock().unwrap() = None;
+    s.retry().unwrap();
+    s.accept_restore(&restore, false).unwrap();
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(titles_on_disk(&path, PASSWORD).unwrap(), ["Original"]);
+    assert_eq!(
+        titles_on_disk(&backup_path(&path, 0), PASSWORD).unwrap(),
+        ["Before", "Original", "Unwritten"]
+    );
+
+    // Giving them up has to be said.
+    *faults.fail.lock().unwrap() = Some((Stage::Temp, io::ErrorKind::PermissionDenied));
+    add(&s, "Given up");
+    s.flush().unwrap();
+    *faults.fail.lock().unwrap() = None;
+    s.accept_restore(&restore, true).unwrap();
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(titles_on_disk(&path, PASSWORD).unwrap(), ["Original"]);
+}
+
+#[test]
+fn a_bounded_flush_returns_in_time_and_a_late_write_stays_out_of_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let faults = Arc::new(Faults::default());
+    let s = open(&path, 60_000, Some(faults.probe()));
+    let gate = faults.hold(Stage::Verify);
+    add(&s, "First");
+    s.flush_async_for_test();
+    gate.wait();
+    add(&s, "Last");
+    let start = Instant::now();
+    let status = s.flush_within(Duration::from_millis(50)).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(50));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!((status.state, status.saved), (SaveState::Saving, 0));
+    // The way of an automatic lock: a copy of everything, then close.
+    let copy = dir.path().join("recovery.kdbx");
+    s.write_recovery(&copy).unwrap();
+    s.lock();
+    assert_eq!(
+        titles_on_disk(&copy, PASSWORD).unwrap(),
+        ["First", "Last", "Original"]
+    );
+    let next = open(&path, 300, None);
+    let before = next.save_status().unwrap();
+    gate.wait();
+    let deadline = Instant::now() + WAIT;
+    while titles_on_disk(&path, PASSWORD).unwrap() != ["First", "Original"] {
+        assert!(Instant::now() < deadline, "the late write never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let after = next.save_status().unwrap();
+    assert_eq!((after.epoch, after.saved), (before.epoch, before.saved));
+    assert_eq!(next.search("").unwrap().len(), 1);
+
+    // Nothing to wait for: returns at once, whatever the limit.
+    let status = next.flush_within(WAIT).unwrap();
+    assert_eq!(status.state, SaveState::Saved);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_attachment_is_never_exported_over_the_vault_its_backups_or_a_key_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let key_file = dir.path().join("vault.key");
+    fs::write(&key_file, b"key").unwrap();
+    let s = open(&path, 300, None);
+    let id = add(&s, "Attachment");
+    s.add_attachment(&id, "dummy.txt", b"fixture".to_vec())
+        .unwrap();
+    s.flush().unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let folder = dir.path().join("folder");
+    std::os::unix::fs::symlink(dir.path(), &folder).unwrap();
+    let vault_bytes = fs::read(&path).unwrap();
+    let backup_bytes = fs::read(backup_path(&path, 0)).unwrap();
+    let keep = [key_file.clone()];
+    for bad in [
+        path.clone(),
+        link,
+        folder.join("vault.kdbx"),
+        backup_path(&path, 0),
+        // A free slot: the export would be offered as a backup.
+        backup_path(&path, 2),
+        dir.path().join("VAULT.kdbx.bak.2"),
+        storage::lock_path(&path),
+        key_file.clone(),
+        folder.join("vault.key"),
+    ] {
+        assert_eq!(
+            s.export_attachment(&id, "dummy.txt", &bad, &keep),
+            Err(Error::Invalid),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), vault_bytes);
+    assert_eq!(fs::read(backup_path(&path, 0)).unwrap(), backup_bytes);
+    assert!(!backup_path(&path, 2).exists());
+    assert_eq!(fs::read(&key_file).unwrap(), b"key");
+    let out = dir.path().join("out.txt");
+    fs::write(&out, b"replaced as confirmed").unwrap();
+    s.export_attachment(&id, "dummy.txt", &out, &keep).unwrap();
+    assert_eq!(fs::read(&out).unwrap(), b"fixture");
+
+    // A read-only vault has no queue but is protected all the same.
+    let old = dir.path().join("old.kdbx");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/TestDatabase.kdbx"),
+        &old,
+    )
+    .unwrap();
+    let r = Session::default();
+    assert!(
+        !r.open_vault(&old, Some("123".into()), None)
+            .unwrap()
+            .autosave
+    );
+    let source = r.shared.state.lock().map(|state| match &*state {
+        State::Ready(w) => w.source.clone(),
+        _ => None,
+    });
+    let source = storage::Target::new(&source.unwrap().unwrap()).unwrap();
+    assert!(source.owns(&old));
 }

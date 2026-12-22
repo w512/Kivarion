@@ -208,6 +208,10 @@ extension VaultModel {
         covered = true
         if NSApp.modalWindow != nil { NSApp.abortModal() }
         conceal()
+        // Secrets outside the window go now, not after the wait below.
+        clipboard.clear()
+        copied = nil
+        preview.close()
         draft = nil
         showSettings = false
         showRestore = false
@@ -220,7 +224,11 @@ extension VaultModel {
             var kept = true
             if let reader, unsaved {
                 if let status = self.status, status.autosave, status.problem == nil {
-                    if let flushed = await self.flush(reader, within: self.autoLockWait) { self.apply(flushed) }
+                    let limit = UInt32(clamping: Int(self.autoLockWait * 1000))
+                    let flushed = try? await Task.detached(priority: .userInitiated) {
+                        try reader.flushWithin(timeoutMs: limit)
+                    }.value
+                    if let flushed { self.apply(flushed) }
                 }
                 if self.dirty { kept = await self.writeRecovery(reader, reason) }
             }
@@ -231,19 +239,6 @@ extension VaultModel {
             self.autoLocking = false
             self.lock()
             handlers.forEach { $0(kept) }
-        }
-    }
-
-    private func flush(_ reader: VaultSession, within seconds: TimeInterval) async -> SaveStatus? {
-        await withTaskGroup(of: SaveStatus?.self) { group in
-            group.addTask { try? await Task.detached(priority: .userInitiated) { try reader.flush() }.value }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? (try? reader.saveStatus())
         }
     }
 
@@ -362,7 +357,9 @@ extension VaultModel {
     private func saveTouchID(_ password: String, for vault: URL) {
         let store = biometrics
         let reader = session
-        Task { [weak self] in
+        let earlier = touchSave
+        touchSave = Task { [weak self] in
+            await earlier?.value
             do {
                 try await self?.withSystemInteraction {
                     try await store.save(password, account: Self.account(vault))

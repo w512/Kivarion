@@ -1,7 +1,9 @@
 //! The save sequence: lock, check the known version, write an exclusive
 //! sibling, sync, keep permissions, verify, check again, rotate backups,
-//! rename over the vault and sync the directory. Every failure before the
-//! rename leaves the previous file and every backup in place.
+//! check once more, exchange with the vault and sync the directory. The
+//! displaced file is checked before it is deleted, so a version written by
+//! another program at any point is a conflict and is never lost. Every
+//! failure leaves the previous file and every backup in place.
 use crate::{
     FileVersion, Probe, Stage, Target,
     backup::{RotationError, rotate_backups_with},
@@ -53,8 +55,9 @@ pub(crate) fn apply_saved_file_permissions(
 
 #[derive(Clone, Default)]
 pub struct Options {
-    /// The version the caller last read or wrote. `None` skips the conflict
-    /// check: a new file, or an overwrite the user confirmed.
+    /// The version the caller last read or wrote. `None` accepts whatever is
+    /// there when the save starts: a new file, or an overwrite the user
+    /// confirmed. A change after that is still a conflict.
     pub expected: Option<FileVersion>,
     /// Backup slots to keep; 0 disables rotation.
     pub backups: u32,
@@ -103,6 +106,78 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Swaps two files of one volume in a single step.
+#[cfg(target_os = "macos")]
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exchange(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Puts `tmp` at `path`, which must hold `expected`, or nothing if `None`.
+/// The displaced file is deleted only once it proves to be `expected`;
+/// otherwise it goes back and the save is a conflict. A volume that cannot
+/// exchange files gets a plain rename, right after the caller's last check.
+fn replace(
+    tmp: tempfile::NamedTempFile,
+    path: &Path,
+    expected: Option<&FileVersion>,
+) -> Result<fs::File, SaveError> {
+    let failed = io_at(Stage::Replace);
+    let Some(expected) = expected else {
+        return tmp
+            .persist_noclobber(path)
+            .or_else(|e| match e.error.kind() {
+                io::ErrorKind::AlreadyExists => Err(SaveError::Conflict),
+                io::ErrorKind::Unsupported => e.file.persist(path).map_err(|e| failed(e.error)),
+                _ => Err(failed(e.error)),
+            });
+    };
+    match exchange(tmp.path(), path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SaveError::Conflict),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return tmp.persist(path).map_err(|e| failed(e.error));
+        }
+        Err(e) => return Err(failed(e)),
+    }
+    let error = match expected.matches(tmp.path()) {
+        // Dropping the temporary path deletes the displaced file.
+        Ok(true) => return Ok(tmp.into_parts().0),
+        Ok(false) => SaveError::Conflict,
+        Err(e) => failed(e),
+    };
+    // Whatever comes back must be our own file: anything else was written by
+    // another program meanwhile and has to stay on disk.
+    let returned = exchange(tmp.path(), path).is_ok()
+        && match (tmp.as_file().metadata(), fs::symlink_metadata(tmp.path())) {
+            (Ok(ours), Ok(there)) => crate::same_inode(&ours, &there),
+            _ => false,
+        };
+    if returned {
+        return Err(error);
+    }
+    let kept = tmp.path().to_owned();
+    let _ = tmp.keep();
+    Err(SaveError::Rollback(vec![(path.to_owned(), kept)]))
+}
+
 /// `verify` receives the bytes read back from the synced temporary file.
 pub fn save(
     target: &Target,
@@ -115,15 +190,6 @@ pub fn save(
         Some(probe) => probe(stage, path).map_err(io_at(stage)),
         None => Ok(()),
     };
-    let unchanged = |stage| match &options.expected {
-        Some(expected) => match expected.matches(path) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(SaveError::Conflict),
-            Err(e) => Err(io_at(stage)(e)),
-        },
-        None => Ok(()),
-    };
-
     probe(Stage::Lock)?;
     let _lock = SaveLock::acquire(path).map_err(|e| match e {
         LockError::Held => SaveError::Locked,
@@ -137,6 +203,19 @@ pub fn save(
         Ok(_) => return Err(SaveError::NotRegular(path.to_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(io_at(Stage::Check)(e)),
+    };
+    let expected = match (&options.expected, &original) {
+        (Some(expected), _) => Some(expected.clone()),
+        (None, Some(_)) => Some(crate::read(path).map_err(io_at(Stage::Check))?.1),
+        (None, None) => None,
+    };
+    let unchanged = |stage| match &expected {
+        Some(expected) => match expected.matches(path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SaveError::Conflict),
+            Err(e) => Err(io_at(stage)(e)),
+        },
+        None => Ok(()),
     };
     unchanged(Stage::Check)?;
 
@@ -184,11 +263,11 @@ pub fn save(
         None
     };
 
-    // A failed rename also undoes the rotation, so the slots stay as they were.
-    let replaced = probe(Stage::Replace).and_then(|_| {
-        tmp.persist(path)
-            .map_err(|e| io_at(Stage::Replace)(e.error))
-    });
+    // Rotation takes time as well, so the file is checked once more. A failure
+    // here also undoes the rotation, so the slots stay as they were.
+    let replaced = probe(Stage::Replace)
+        .and_then(|_| unchanged(Stage::Replace))
+        .and_then(|_| replace(tmp, path, expected.as_ref()));
     let file = match replaced {
         Ok(file) => {
             if let Some(rotation) = rotation {
@@ -611,6 +690,75 @@ mod tests {
             assert_eq!(read_bytes(&backup_path(&path, index)), [index as u8]);
         }
         assert!(!lock_path(&path).exists());
+        assert_no_temp_files(dir.path());
+    }
+
+    #[test]
+    fn a_replacement_after_rotation_is_a_conflict_that_undoes_the_rotation() {
+        // Also for a confirmed overwrite, which knows no version in advance.
+        for known in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = vault_with_backups(dir.path());
+            let options = Options {
+                expected: known.then(|| crate::read(&path).unwrap().1),
+                backups: 3,
+                probe: Some(Arc::new(|stage, path| {
+                    if stage == Stage::Replace {
+                        let other = with_suffix(path, ".sync");
+                        fs::write(&other, b"theirs!")?;
+                        fs::rename(other, path)?;
+                    }
+                    Ok(())
+                })),
+            };
+            let result = save(&target(&path), b"mine", &options, |_| true);
+            assert!(matches!(result, Err(SaveError::Conflict)));
+            assert_eq!(read_bytes(&path), b"theirs!");
+            for index in 0..3 {
+                assert_eq!(read_bytes(&backup_path(&path, index)), [index as u8]);
+            }
+            assert!(!backup_path(&path, 3).exists());
+            assert!(!lock_path(&path).exists());
+            assert_no_temp_files(dir.path());
+        }
+    }
+
+    /// The moment between the last check and the replacement itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_displaced_foreign_version_is_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.kdbx");
+        fs::write(&path, b"known").unwrap();
+        let known = crate::read(&path).unwrap().1;
+        let ours = || {
+            let mut tmp = create_temp_file(&path).unwrap();
+            tmp.write_all(b"ours!").unwrap();
+            tmp
+        };
+        fs::write(&path, b"other").unwrap();
+        let result = replace(ours(), &path, Some(&known));
+        assert!(matches!(result, Err(SaveError::Conflict)));
+        assert_eq!(read_bytes(&path), b"other");
+
+        // Not a file any more, or gone.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("elsewhere", &path).unwrap();
+        let result = replace(ours(), &path, Some(&known));
+        assert!(matches!(result, Err(SaveError::Conflict)));
+        assert_eq!(fs::read_link(&path).unwrap(), Path::new("elsewhere"));
+        fs::remove_file(&path).unwrap();
+        let result = replace(ours(), &path, Some(&known));
+        assert!(matches!(result, Err(SaveError::Conflict)));
+        assert!(!path.exists());
+
+        // A file that appears where there was none.
+        fs::write(&path, b"known").unwrap();
+        let result = replace(ours(), &path, None);
+        assert!(matches!(result, Err(SaveError::Conflict)));
+        assert_eq!(read_bytes(&path), b"known");
+        replace(ours(), &path, Some(&known)).unwrap();
+        assert_eq!(read_bytes(&path), b"ours!");
         assert_no_temp_files(dir.path());
     }
 

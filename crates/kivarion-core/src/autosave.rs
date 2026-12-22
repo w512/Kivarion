@@ -81,9 +81,9 @@ pub(super) struct Queue {
     problem: Option<(Problem, Option<String>)>,
     pub reloading: bool,
     epoch: u64,
-    /// Credentials the file still has while a key change waits to be written.
+    /// The credentials the file has, while they differ from the session's:
+    /// a key change waits to be written.
     disk_key: Option<DatabaseKey>,
-    rekey: Option<u64>,
 }
 
 impl Queue {
@@ -261,10 +261,9 @@ impl Workspace {
                     disk.version = saved.version;
                 }
                 q.saved = q.saved.max(job.revision);
-                if q.rekey.is_some_and(|rekey| job.revision >= rekey) {
-                    q.disk_key = None;
-                    q.rekey = None;
-                }
+                // The key may have changed again during the write; the file
+                // now has the one it was written with.
+                q.disk_key = (self.key.as_ref() != Some(&job.key)).then(|| job.key.clone());
                 if !saved.synced {
                     q.problem = Some((Problem::Unconfirmed, None));
                 }
@@ -338,6 +337,19 @@ pub struct Restore {
     pub entries: u64,
 }
 
+/// Asks for an immediate write of what is queued; the status once nothing
+/// is left to write or a problem stopped the queue.
+fn flushed(w: &mut Workspace) -> Option<Result<SaveStatus>> {
+    let autosave = w.disk.is_some();
+    let q = &mut w.queue;
+    if autosave && q.pending() && q.problem.is_none() {
+        q.flush = true;
+    }
+    let idle = q.writing.is_none() && !q.reloading;
+    let done = !autosave || q.problem.is_some() || !q.pending();
+    (idle && done).then(|| Ok(w.status()))
+}
+
 impl Session {
     fn with_state<T>(&self, f: impl FnOnce(&mut Workspace) -> Result<T>) -> Result<T> {
         let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
@@ -352,7 +364,17 @@ impl Session {
     /// Waits until `ready` accepts the workspace; `ready` may update it.
     /// Wakes the writer only when `ready` asked for an immediate write, so
     /// two waiters never wake each other in a loop.
-    fn wait_for<T>(&self, mut ready: impl FnMut(&mut Workspace) -> Option<Result<T>>) -> Result<T> {
+    fn wait_for<T>(&self, ready: impl FnMut(&mut Workspace) -> Option<Result<T>>) -> Result<T> {
+        // Without a deadline the wait ends only with a result.
+        self.wait_until(None, ready)?.ok_or(Error::Closed)
+    }
+
+    /// [`Session::wait_for`] with a limit; `None` once `deadline` has passed.
+    fn wait_until<T>(
+        &self,
+        deadline: Option<Instant>,
+        mut ready: impl FnMut(&mut Workspace) -> Option<Result<T>>,
+    ) -> Result<Option<T>> {
         let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
         loop {
             let State::Ready(w) = &mut *state else {
@@ -364,9 +386,19 @@ impl Session {
                 self.shared.changed.notify_all();
             }
             if let Some(result) = result {
-                return result;
+                return result.map(Some);
             }
-            state = self.shared.changed.wait(state).map_err(|_| Error::Closed)?;
+            state = match deadline {
+                None => self.shared.changed.wait(state).map_err(|_| Error::Closed)?,
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(None);
+                    }
+                    let waited = self.shared.changed.wait_timeout(state, left);
+                    waited.map_err(|_| Error::Closed)?.0
+                }
+            };
         }
     }
 
@@ -399,16 +431,16 @@ impl Session {
     /// it waits, and returns once the queue is empty or stopped by a problem.
     /// Never retries a failure.
     pub fn flush(&self) -> Result<SaveStatus> {
-        self.wait_for(|w| {
-            let autosave = w.disk.is_some();
-            let q = &mut w.queue;
-            if autosave && q.pending() && q.problem.is_none() {
-                q.flush = true;
-            }
-            let idle = q.writing.is_none() && !q.reloading;
-            let done = !autosave || q.problem.is_some() || !q.pending();
-            (idle && done).then(|| Ok(w.status()))
-        })
+        self.wait_for(flushed)
+    }
+
+    /// [`Session::flush`] that returns the status as it is once `limit` has
+    /// passed. The write goes on; closing the session drops its result.
+    pub fn flush_within(&self, limit: Duration) -> Result<SaveStatus> {
+        match self.wait_until(Some(Instant::now() + limit), flushed)? {
+            Some(status) => Ok(status),
+            None => self.save_status(),
+        }
     }
 
     /// The explicit retry after a failed write.
@@ -449,7 +481,8 @@ impl Session {
 
     /// Discards every unsaved change, including an unsaved key change, and
     /// takes the file as it is now. Waits for a write in progress first.
-    pub fn reload(&self) -> Result<()> {
+    /// Returns the last revision written before that; later ones are gone.
+    pub fn reload(&self) -> Result<u64> {
         let (target, keys, instance) = self.wait_for(|w| {
             let Some(disk) = &w.disk else {
                 return Some(Err(Error::Invalid));
@@ -498,11 +531,11 @@ impl Session {
             }
             let q = &mut w.queue;
             q.disk_key = None;
-            q.rekey = None;
             q.problem = None;
+            let written = q.saved;
             q.revision += 1;
             q.saved = q.revision;
-            Ok(())
+            Ok(written)
         })
     }
 
@@ -577,7 +610,10 @@ impl Session {
     /// Waits for every earlier revision, then takes the backup's groups and
     /// entries as a new change written through the same queue with the
     /// session's current credentials. Can be repeated with the same restore.
-    pub fn accept_restore(&self, restore: &Restore) -> Result<()> {
+    ///
+    /// Changes that a failed write left only in memory would be lost, in no
+    /// file and no backup: `Unsaved`, unless `discard` confirms that.
+    pub fn accept_restore(&self, restore: &Restore, discard: bool) -> Result<()> {
         let delay = self.shared.tuning.delay();
         self.wait_for(|w| {
             if w.instance != restore.instance {
@@ -593,6 +629,9 @@ impl Session {
             }
             if q.writing.is_some() {
                 return None;
+            }
+            if q.pending() && !discard {
+                return Some(Err(Error::Unsaved));
             }
             w.db = restore.db.clone();
             let q = &mut w.queue;
@@ -660,9 +699,6 @@ impl Session {
             let q = &mut w.queue;
             q.touch(delay);
             q.flush = true;
-            if w.disk.is_some() {
-                q.rekey = Some(q.revision);
-            }
             Ok(Some(q.revision))
         })
     }

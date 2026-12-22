@@ -38,9 +38,15 @@ extension VaultModel {
     }
 
     private func runAfterSave() {
-        guard let status, status.problem == nil, !status.credentialsPending else { return }
-        let due = afterSave.filter { $0.revision <= status.saved }
-        afterSave.removeAll { $0.revision <= status.saved }
+        // A later failure does not undo what an earlier write put in the
+        // file; only a write the system did not confirm still has to wait.
+        guard let status, status.problem != .unconfirmed else { return }
+        runAfterSave(through: status.saved)
+    }
+
+    private func runAfterSave(through revision: UInt64) {
+        let due = afterSave.filter { $0.revision <= revision }
+        afterSave.removeAll { $0.revision <= revision }
         for item in due { item.action() }
     }
 
@@ -124,17 +130,24 @@ extension VaultModel {
         else { return }
         busy = "Reloading…"
         error = nil
+        // Out of reach of status updates: after a reload every revision
+        // counts as saved, the discarded ones included.
+        let waiting = afterSave
+        afterSave = []
         do {
-            try await Task.detached(priority: .userInitiated) { try reader.reload() }.value
+            let written = try await Task.detached(priority: .userInitiated) { try reader.reload() }.value
             guard session === reader else { return }
+            afterSave = waiting
+            runAfterSave(through: written)
             afterSave = []
             reloadTree()
         } catch {
             guard session === reader else { return }
+            afterSave = waiting
             report(error)
         }
         busy = nil
-        status = try? reader.saveStatus()
+        refreshStatus()
     }
 
     func reloadTree() {
@@ -172,8 +185,22 @@ extension VaultModel {
                         + "The current file becomes the newest backup.", "Restore", destructive: true)
             else { return nil }
             busy = "Waiting for earlier changes…"
-            try await Task.detached(priority: .userInitiated) { try reader.acceptRestore(candidate: candidate) }
-                .value
+            do {
+                try await accept(candidate, reader, discard: false)
+            } catch VaultError.Unsaved {
+                guard session === reader else { return nil }
+                refreshStatus()
+                busy = nil
+                guard
+                    ask(
+                        "Discard changes that could not be saved?",
+                        "\(problemText ?? "The last changes are not in the file.") Restoring now loses these changes: "
+                            + "they are in no file and no backup. To keep them, cancel and choose Retry or Save Copy…",
+                        "Discard and Restore", destructive: true)
+                else { return "Nothing was restored. The unsaved changes are still in memory." }
+                busy = "Restoring…"
+                try await accept(candidate, reader, discard: true)
+            }
             guard session === reader else { return nil }
             reloadTree()
             return nil
@@ -186,6 +213,12 @@ extension VaultModel {
             default: return Self.message(error)
             }
         }
+    }
+
+    private func accept(_ candidate: RestoreCandidate, _ reader: VaultSession, discard: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try reader.acceptRestore(candidate: candidate, discard: discard)
+        }.value
     }
 
     /// Replaces the whole key. Bindings update only after the file is written.
@@ -203,6 +236,8 @@ extension VaultModel {
                     keyFile: keyFile)
             }.value
             guard session === reader else { return nil }
+            if let current { sessionKeys.insert(current) }
+            if case .replace(let path) = keyFile { sessionKeys.insert(path) }
             if let revision, let file, status?.autosave == true {
                 afterSave.append(
                     (
@@ -213,7 +248,7 @@ extension VaultModel {
                         }
                     ))
             }
-            status = try? reader.saveStatus()
+            refreshStatus()
             return nil
         } catch {
             switch error as? VaultError {

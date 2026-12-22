@@ -231,4 +231,83 @@ final class AutosaveTests: XCTestCase {
         let names6 = try await groupNames(url, "456")
         XCTAssertTrue(names6.contains("Autosaved after restore"))
     }
+
+    func testRestoreAsksBeforeDroppingChangesThatWereNeverWritten() async throws {
+        let url = folder.appendingPathComponent("restore.kdbx")
+        let model = try await makeVault(url)
+        try addGroup(model, "Saved")
+        try await waitFor(model, "first save") { $0.state == .saved }
+        let backup = try XCTUnwrap(model.listBackups().first)
+        try setWritable(false)
+        try addGroup(model, "Unwritten")
+        try await waitFor(model, "failure") { $0.state == .failed }
+
+        var questions: [String] = []
+        model.confirm = { title, _ in
+            questions.append(title)
+            return !title.hasPrefix("Discard")
+        }
+        let refused = await model.restore(backup, password: nil, keyFile: nil)
+        XCTAssertNotNil(refused)
+        XCTAssertEqual(questions, ["Restore this backup?", "Discard changes that could not be saved?"])
+        XCTAssertNil(model.busy)
+        XCTAssertEqual(model.status?.state, .failed)
+        XCTAssertTrue(try XCTUnwrap(model.session).listGroups().contains { $0.name == "Unwritten" })
+
+        // Saved after all: nothing to give up, one question.
+        try setWritable(true)
+        model.retrySave()
+        try await waitFor(model, "retry") { $0.state == .saved }
+        questions = []
+        let restored = await model.restore(backup, password: nil, keyFile: nil)
+        XCTAssertNil(restored)
+        XCTAssertEqual(questions, ["Restore this backup?"])
+        try await waitFor(model, "restore") { $0.state == .saved }
+        XCTAssertFalse(model.groups.contains { $0.name == "Unwritten" })
+        let kept = try await groupNames(URL(fileURLWithPath: url.path + ".bak"), "123")
+        XCTAssertTrue(kept.contains("Unwritten"))
+
+        // Given up on purpose.
+        try setWritable(false)
+        try addGroup(model, "Given up")
+        try await waitFor(model, "failure") { $0.state == .failed }
+        model.confirm = { _, _ in true }
+        let forced = await model.restore(backup, password: nil, keyFile: nil)
+        XCTAssertNil(forced)
+        XCTAssertFalse(model.groups.contains { $0.name == "Given up" })
+        try setWritable(true)
+        model.lock()
+    }
+
+    func testActionsRunForWhatWasWrittenEvenIfALaterWriteFails() async throws {
+        let url = folder.appendingPathComponent("actions.kdbx")
+        let model = try await makeVault(url)
+        var status = try XCTUnwrap(model.status)
+        model.statusTask?.cancel()
+        var ran: [String] = []
+        model.afterSave = [
+            (status.saved + 1, { ran.append("first") }), (status.saved + 2, { ran.append("second") }),
+        ]
+        // The first key change is in the file, the second one failed.
+        status.epoch += 100
+        status.revision += 2
+        status.saved += 1
+        status.state = .failed
+        status.problem = .unconfirmed
+        status.credentialsPending = true
+        model.apply(status)
+        XCTAssertTrue(ran.isEmpty)
+        status.epoch += 1
+        status.problem = .access
+        model.apply(status)
+        XCTAssertEqual(ran, ["first"])
+        XCTAssertEqual(model.afterSave.count, 1)
+        // A reload discards the second; its action never runs.
+        model.confirm = { _, _ in true }
+        await model.reloadFromDisk()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(ran, ["first"])
+        XCTAssertTrue(model.afterSave.isEmpty)
+        model.lock()
+    }
 }

@@ -312,12 +312,22 @@ extension VaultModel {
 
     func exportAttachment(_ name: String, to url: URL) {
         guard let reader = session, let id = detail?.row.id, !covered else { return }
+        let keep = preferences.keyFiles + sessionKeys + (keyFile.map { [$0.path] } ?? [])
         featureTask = Task { [weak self] in
             do {
-                try await Task.detached { try reader.exportAttachment(entryId: id, name: name, path: url.path) }.value
+                try await Task.detached {
+                    try reader.exportAttachment(entryId: id, name: name, path: url.path, keep: keep)
+                }.value
             } catch {
                 guard let self, self.session === reader else { return }
-                self.report(error, [.Access: "Could not write \(url.lastPathComponent). Check the folder and permissions."])
+                self.report(
+                    error,
+                    [
+                        .Access: "Could not write \(url.lastPathComponent). Check the folder and permissions.",
+                        .Invalid:
+                            "\(url.lastPathComponent) belongs to the open database, its backups or a key file. "
+                            + "Nothing was replaced. Choose another name or folder.",
+                    ])
             }
         }
     }

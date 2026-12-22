@@ -144,6 +144,11 @@ final class Preferences {
         else { return nil }
         return URL(fileURLWithPath: path)
     }
+    /// Key files of every database, for checks before a file is replaced.
+    var keyFiles: [String] {
+        let all = defaults.dictionaryRepresentation()
+        return all.keys.filter { $0.hasPrefix("keyFile:") }.compactMap { all[$0] as? String }
+    }
     func setKeyFile(_ key: URL?, for vault: URL) {
         let name = "keyFile:" + Self.account(vault)
         if let key {

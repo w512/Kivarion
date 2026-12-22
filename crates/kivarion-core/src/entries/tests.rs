@@ -467,7 +467,7 @@ fn attachments_are_named_safely_and_survive_a_file() {
     let (s, dir) = reopen(&s);
     let out = dir.path().join("exported.pdf");
     std::fs::write(&out, b"old contents").unwrap();
-    s.export_attachment(&id, "Report.pdf", &out).unwrap();
+    s.export_attachment(&id, "Report.pdf", &out, &[]).unwrap();
     assert_eq!(sha256(&std::fs::read(&out).unwrap()), sha256(&data));
     // The removed attachment is still in the version before its removal.
     s.read(|db| {
@@ -491,7 +491,7 @@ fn attachments_are_named_safely_and_survive_a_file() {
         Some(Error::Closed)
     );
     assert_eq!(
-        s.export_attachment(&id, "Report.pdf", &out).err(),
+        s.export_attachment(&id, "Report.pdf", &out, &[]).err(),
         Some(Error::Closed)
     );
 }
@@ -647,7 +647,7 @@ fn entries_in_the_recycle_bin_do_not_change() {
     // Reading and exporting stay possible.
     assert_eq!(s.history(&id).unwrap().len(), 1);
     let dir = tempfile::tempdir().unwrap();
-    s.export_attachment(&id, "a.txt", &dir.path().join("a.txt"))
+    s.export_attachment(&id, "a.txt", &dir.path().join("a.txt"), &[])
         .unwrap();
 }
 
@@ -667,4 +667,135 @@ fn unique_names_follow_kivarion_1_8() {
         unique_attachment_name(&taken(&["README"]), "readme"),
         "readme (2)"
     );
+}
+
+/// Everything an edit may touch, to compare before and after a refusal.
+fn state_of(s: &Session, id: &str) -> (Entry, usize, u64) {
+    let entry = s
+        .read(|db| Ok(((*entry(db, id)).clone(), db.num_entries())))
+        .unwrap();
+    (entry.0, entry.1, s.save_status().unwrap().revision)
+}
+
+#[test]
+fn a_refused_edit_leaves_the_entry_as_it_was() {
+    let (s, root) = create();
+    let id = s
+        .update_entry(
+            None,
+            root.clone(),
+            EntryChanges {
+                fields: fields(&[("Title", "Example"), ("A", "first"), ("B", "second")]),
+                protection: [("B".to_string(), true)].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rename = |pairs: &[(&str, &str)]| -> HashMap<String, String> { fields(pairs) };
+    let before = state_of(&s, &id);
+    for (bad, error) in [
+        (
+            EntryChanges {
+                renamed: rename(&[("A", "B")]),
+                ..Default::default()
+            },
+            Error::Exists,
+        ),
+        (
+            EntryChanges {
+                renamed: rename(&[("A", "C"), ("B", "C")]),
+                ..Default::default()
+            },
+            Error::Exists,
+        ),
+        (
+            EntryChanges {
+                renamed: rename(&[("A", "b")]),
+                ..Default::default()
+            },
+            Error::Exists,
+        ),
+        (
+            EntryChanges {
+                removed: vec!["A".into()],
+                renamed: rename(&[("Missing", "C")]),
+                ..Default::default()
+            },
+            Error::NotFound,
+        ),
+        // Found out last, after every other change was worked out.
+        (
+            EntryChanges {
+                fields: fields(&[("Title", "Changed")]),
+                removed: vec!["A".into()],
+                protection: [("Missing".to_string(), true)].into(),
+                ..Default::default()
+            },
+            Error::NotFound,
+        ),
+    ] {
+        let result = s.update_entry(Some(id.clone()), root.clone(), bad);
+        assert_eq!(result.err(), Some(error));
+        assert!(state_of(&s, &id) == before);
+    }
+    // A refused new entry is not left behind either.
+    for bad in [
+        EntryChanges {
+            fields: fields(&[("Field", "1"), ("FIELD", "2")]),
+            ..Default::default()
+        },
+        EntryChanges {
+            fields: fields(&[("Title", "New")]),
+            renamed: rename(&[("Missing", "C")]),
+            template: Some(CARD_TEMPLATE.into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(s.update_entry(None, root.clone(), bad).is_err());
+        assert!(state_of(&s, &id) == before);
+    }
+}
+
+#[test]
+fn renames_may_take_names_that_other_renames_give_up() {
+    // The map has a random order each time; both must always work.
+    for _ in 0..16 {
+        let (s, root) = create();
+        let id = s
+            .update_entry(
+                None,
+                root.clone(),
+                EntryChanges {
+                    fields: fields(&[("A", "first"), ("B", "second")]),
+                    protection: [("B".to_string(), true)].into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rename = |pairs: &[(&str, &str)]| {
+            s.update_entry(
+                Some(id.clone()),
+                root.clone(),
+                EntryChanges {
+                    renamed: fields(pairs),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        let value = |name: &str| {
+            s.read(|db| {
+                let value = entry(db, &id).fields.get(name).cloned();
+                Ok(value.map(|v| (v.get().clone(), v.is_protected())))
+            })
+            .unwrap()
+        };
+        rename(&[("B", "C"), ("A", "B")]);
+        assert_eq!(value("A"), None);
+        assert_eq!(value("B"), Some(("first".into(), false)));
+        assert_eq!(value("C"), Some(("second".into(), true)));
+        rename(&[("B", "C"), ("C", "B")]);
+        assert_eq!(value("B"), Some(("second".into(), true)));
+        assert_eq!(value("C"), Some(("first".into(), false)));
+    }
 }

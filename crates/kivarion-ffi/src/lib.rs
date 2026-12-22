@@ -28,6 +28,8 @@ pub enum VaultError {
     Invalid,
     #[error("ReadOnly")]
     ReadOnly,
+    #[error("Unsaved")]
+    Unsaved,
 }
 impl From<core::Error> for VaultError {
     fn from(e: core::Error) -> Self {
@@ -44,6 +46,7 @@ impl From<core::Error> for VaultError {
             core::Error::Exists => Self::Exists,
             core::Error::Verification => Self::Verification,
             core::Error::NotFound => Self::NotFound,
+            core::Error::Unsaved => Self::Unsaved,
         }
     }
 }
@@ -563,15 +566,19 @@ impl VaultSession {
         Ok(self.inner.remove_attachment(&entry_id, &name)?)
     }
 
+    /// Fails with `Invalid` if `path` is the open vault, one of its backups
+    /// or a file in `keep`.
     pub fn export_attachment(
         &self,
         entry_id: String,
         name: String,
         path: String,
+        keep: Vec<String>,
     ) -> Result<(), VaultError> {
+        let keep: Vec<_> = keep.into_iter().map(Into::into).collect();
         Ok(self
             .inner
-            .export_attachment(&entry_id, &name, path.as_ref())?)
+            .export_attachment(&entry_id, &name, path.as_ref(), &keep)?)
     }
 
     /// Writes the attachment into a private directory under `root` for
@@ -625,6 +632,12 @@ impl VaultSession {
         Ok(self.inner.flush()?.into())
     }
 
+    /// `flush` that gives up waiting after `timeout_ms`; the write goes on.
+    pub fn flush_within(&self, timeout_ms: u32) -> Result<SaveStatus, VaultError> {
+        let limit = std::time::Duration::from_millis(timeout_ms.into());
+        Ok(self.inner.flush_within(limit)?.into())
+    }
+
     pub fn retry(&self) -> Result<(), VaultError> {
         Ok(self.inner.retry()?)
     }
@@ -633,7 +646,8 @@ impl VaultSession {
         Ok(self.inner.overwrite()?)
     }
 
-    pub fn reload(&self) -> Result<(), VaultError> {
+    /// Returns the last revision that was written before the reload.
+    pub fn reload(&self) -> Result<u64, VaultError> {
         Ok(self.inner.reload()?)
     }
 
@@ -665,8 +679,14 @@ impl VaultSession {
         Ok(Arc::new(RestoreCandidate { inner }))
     }
 
-    pub fn accept_restore(&self, candidate: Arc<RestoreCandidate>) -> Result<(), VaultError> {
-        Ok(self.inner.accept_restore(&candidate.inner)?)
+    /// Fails with `Unsaved` if a failed write left changes only in memory
+    /// and `discard` does not give them up.
+    pub fn accept_restore(
+        &self,
+        candidate: Arc<RestoreCandidate>,
+        discard: bool,
+    ) -> Result<(), VaultError> {
+        Ok(self.inner.accept_restore(&candidate.inner, discard)?)
     }
 
     /// Returns the revision whose successful write makes the new key real,

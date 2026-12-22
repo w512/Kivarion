@@ -308,6 +308,50 @@ final class ProtectionTests: XCTestCase {
         XCTAssertTrue(model.noticeText(lost).contains("were lost"))
     }
 
+    func testAutoLockClearsSecretsAtOnceAndDoesNotWaitForASlowWrite() async throws {
+        let preview = AttachmentPreview(root: folder.appendingPathComponent("previews"))
+        preview.present = { _ in }
+        let model = VaultModel(
+            preferences: preferences, biometrics: biometrics, clipboard: SecretClipboard(pasteboard: pasteboard),
+            preview: preview)
+        let url = try await makeVault(model)
+        let root = try XCTUnwrap(model.groups.first?.id)
+        let reader = try XCTUnwrap(model.session)
+        let entry = try reader.saveEntry(id: nil, parent: root, fields: ["Title": "Example"])
+        let attachment = folder.appendingPathComponent("note.txt")
+        try Data("note".utf8).write(to: attachment)
+        _ = try reader.addAttachment(entryId: entry, name: "note.txt", path: attachment.path)
+        let shown = try reader.previewAttachment(entryId: entry, name: "note.txt", root: preview.root.path)
+        preview.show(URL(fileURLWithPath: shown))
+        model.clipboard.copy("s3cret", secret: true, clearAfter: 0)
+
+        // No time at all for the queue, whose write takes two KDF runs.
+        model.autoLockWait = 0
+        try addGroup(model, "Pending")
+        model.autoLock("Locked by the test.")
+        XCTAssertNotNil(model.info)
+        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertNil(preview.file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shown))
+        try await until("lock") { model.info == nil }
+        let notice = try XCTUnwrap(preferences.notices.first)
+        let copy = URL(fileURLWithPath: try XCTUnwrap(notice.recovery))
+        XCTAssertTrue(try groupNames(copy).contains("Pending"))
+        // The file is whole, with or without the write that was under way.
+        XCTAssertFalse(try groupNames(url).isEmpty)
+    }
+
+    func testTheNewestPasswordStaysInTheTouchIDStore() async throws {
+        let model = makeModel()
+        let url = try await makeVault(model)
+        preferences.setTouchID(true, for: url)
+        let count = biometrics.saves
+        for number in 1...20 { model.credentialsCommitted(url, password: "new \(number)", keyFile: .keep) }
+        try await until("saves") { self.biometrics.saves == count + 20 }
+        XCTAssertEqual(biometrics.secrets[url.standardizedFileURL.path], "new 20")
+        model.lock()
+    }
+
     func testLockCloseAndQuitFromEveryScreen() async throws {
         let model = makeModel()
         // Unlock form: quitting needs nothing, locking clears it.

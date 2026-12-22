@@ -35,6 +35,8 @@ final class VaultModel: ObservableObject {
     var statusTask: Task<Void, Never>?
     /// Work that is only correct once the file holds a given revision.
     var afterSave: [(revision: UInt64, action: () -> Void)] = []
+    /// Key files named in this session, which an export must not replace.
+    var sessionKeys: Set<String> = []
     /// Called once the file is written with new credentials. Keychain and
     /// key file bindings attach here; nothing is updated before success.
     var credentialsSaved: ((URL, Bool) -> Void)?
@@ -74,6 +76,9 @@ final class VaultModel: ObservableObject {
     var isActive: () -> Bool = { NSApp.isActive }
     var touchTicket = 0
     var touchTask: Task<Void, Never>?
+    /// The last password handed to the Touch ID store; the next one waits
+    /// for it, so the newest is what stays.
+    var touchSave: Task<Void, Never>?
     var copyTimer: Task<Void, Never>?
     @Published var showHistory = false
     @Published var versions: [HistoryVersion] = []
@@ -193,6 +198,7 @@ final class VaultModel: ObservableObject {
         case .Format: return "Unsupported file. Choose a KDBX 3.1, 4.0 or 4.1 database."
         case .Corrupt: return "The database appears damaged. Try a backup copy."
         case .Closed, .Cancelled: return "The database is locked."
+        case .Unsaved: return "Some changes are not saved yet."
         default: return "Could not read the selected item."
         }
     }
@@ -323,6 +329,7 @@ final class VaultModel: ObservableObject {
         statusTask?.cancel()
         status = nil
         afterSave = []
+        sessionKeys = []
         offerUpgrade = false
         newName = "Database"
         openTask?.cancel()

@@ -252,6 +252,20 @@ final class EntryFeatureTests: XCTestCase {
         model.exportAttachment("scan.bin", to: exported)
         await settle(model)
         XCTAssertEqual(sha(try Data(contentsOf: exported)), sha(scan))
+        // Never over the open database, a backup or a key file.
+        let key = try file("vault.key", Data("key".utf8))
+        preferences.setKeyFile(key, for: folder.appendingPathComponent("another.kdbx"))
+        let newKey = try file("new.key", Data("new key".utf8))
+        model.sessionKeys = [newKey.path]
+        for target in [url, URL(fileURLWithPath: url.path + ".bak"), key, newKey] {
+            let before = try Data(contentsOf: target)
+            model.error = nil
+            model.exportAttachment("scan.bin", to: target)
+            await settle(model)
+            XCTAssertTrue(model.error?.contains("Nothing was replaced") == true, target.lastPathComponent)
+            XCTAssertEqual(try Data(contentsOf: target), before)
+        }
+        model.error = nil
         XCTAssertGreaterThanOrEqual(item.historyCount, 7)
         if let path = ProcessInfo.processInfo.environment["NATIVE_TEST_SNAPSHOT7"] {
             _ = model.iconImage(icon)

@@ -52,6 +52,8 @@ pub enum Error {
     Exists,
     #[error("round trip mismatch")]
     Verification,
+    #[error("unsaved changes")]
+    Unsaved,
 }
 type Result<T> = std::result::Result<T, Error>;
 
