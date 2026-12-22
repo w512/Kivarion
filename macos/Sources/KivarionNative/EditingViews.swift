@@ -13,8 +13,14 @@ struct NewVaultView: View {
             Text("Your database stays in memory until you save a copy.").foregroundStyle(.secondary)
             Form {
                 TextField("Name", text: $name)
-                SecureField("Master password", text: $password)
-                SecureField("Confirm password", text: $confirmation)
+                LabeledContent("Master password") {
+                    SecretField(model: model, id: "new", title: "Master password", text: $password).labelsHidden()
+                }
+                LabeledContent("Confirm password") {
+                    SecretField(
+                        model: model, id: "new", title: "Confirm password", text: $confirmation, button: false
+                    ).labelsHidden()
+                }
             }
             if !confirmation.isEmpty && password != confirmation {
                 Text("Passwords do not match.").foregroundStyle(.red)

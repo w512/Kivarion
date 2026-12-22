@@ -47,6 +47,135 @@ final class BrowserTests: XCTestCase {
         XCTAssertTrue(model.groups.isEmpty && model.password.isEmpty)
     }
 
+    func testTypedPasswordCanBeShownAndHidesByItself() async throws {
+        let app = NSApplication.shared
+        let model = VaultModel()
+        model.selectFile(fixture("Kivarion-1.8.1"))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: NativeRoot(model: model))
+        window.contentView = host
+        defer { window.close() }
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await settle(window)
+        func field() throws -> NSTextField {
+            try XCTUnwrap(descendants(host).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        }
+        model.password = "typed"
+        try await settle(window)
+        XCTAssertTrue(try field() is NSSecureTextField)
+        model.toggleSecret("unlock")
+        try await settle(window)
+        XCTAssertFalse(try field() is NSSecureTextField)
+        XCTAssertEqual(try field().stringValue, "typed")
+        if let path = ProcessInfo.processInfo.environment["NATIVE_TEST_UNLOCK"] {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+        // The caret is after the text, so typing continues the password.
+        func caret() -> NSRange? { (window.firstResponder as? NSTextView)?.selectedRange() }
+        XCTAssertEqual(caret(), NSRange(location: 5, length: 0))
+        // Leaving the app or minimising the window hides it, the text stays.
+        model.conceal()
+        try await settle(window)
+        XCTAssertTrue(try field() is NSSecureTextField)
+        XCTAssertEqual(caret(), NSRange(location: 5, length: 0))
+        XCTAssertEqual(model.password, "typed")
+        model.toggleSecret("unlock")
+        model.unlock()
+        XCTAssertTrue(model.shownSecrets.isEmpty)
+        model.toggleSecret("unlock")
+        XCTAssertTrue(model.shownSecrets.isEmpty)
+        await model.openTask?.value
+        XCTAssertNotNil(model.error)
+        model.toggleSecret("unlock")
+        model.selectFile(fixture("TestDatabase"))
+        XCTAssertTrue(model.shownSecrets.isEmpty)
+        XCTAssertTrue(model.password.isEmpty)
+    }
+
+    func testPasswordFieldsInDialogsAndTheEditor() async throws {
+        _ = NSApplication.shared
+        let model = VaultModel()
+        func host<V: View>(_ view: V, _ name: String) throws -> (NSWindow, () -> [NSTextField], () throws -> Void) {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 560), styleMask: [.titled],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: view)
+            window.contentView = host
+            window.orderFront(nil)
+            let fields = { self.descendants(host).compactMap { $0 as? NSTextField }.filter(\.isEditable) }
+            return (window, fields, {
+                guard let folder = ProcessInfo.processInfo.environment["NATIVE_TEST_SECRETS"] else { return }
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: folder + "/secret-\(name).png"))
+            })
+        }
+        func secure(_ fields: [NSTextField]) -> Int { fields.filter { $0 is NSSecureTextField }.count }
+
+        // One button shows the password and its confirmation. The focus stays
+        // in the field that had it.
+        let (create, createFields, shootCreate) = try host(NewVaultView(model: model), "new")
+        try await settle(create)
+        XCTAssertEqual(secure(createFields()), 2)
+        create.makeFirstResponder(createFields().last)
+        create.firstResponder?.tryToPerform(#selector(NSResponder.insertText(_:)), with: "typed")
+        try await settle(create)
+        model.toggleSecret("new")
+        try await settle(create)
+        XCTAssertEqual(secure(createFields()), 0)
+        XCTAssertEqual(createFields().last?.stringValue, "typed")
+        XCTAssertTrue(createFields().last?.currentEditor() === create.firstResponder)
+        XCTAssertEqual(
+            (create.firstResponder as? NSTextView)?.selectedRange(), NSRange(location: 5, length: 0))
+        try shootCreate()
+        model.conceal()
+        try await settle(create)
+        XCTAssertEqual(secure(createFields()), 2)
+        model.toggleSecret("new")
+        create.contentView = NSView()
+        try await settle(create)
+        XCTAssertTrue(model.shownSecrets.isEmpty)
+        create.close()
+
+        // The current and the new password are shown separately.
+        let (change, changeFields, shootChange) = try host(KeyChangeView(model: model), "key")
+        try await settle(change)
+        XCTAssertEqual(secure(changeFields()), 3)
+        model.toggleSecret("key.new")
+        try await settle(change)
+        XCTAssertEqual(secure(changeFields()), 1)
+        try shootChange()
+        change.close()
+
+        model.create("New", password: "123")
+        await waitForList(model)
+        model.beginCard()
+        let (editor, editorFields, shootEditor) = try host(EditorView(model: model), "editor")
+        try await settle(editor)
+        let hidden = secure(editorFields())
+        XCTAssertGreaterThan(hidden, 1)
+        model.toggleSecret("edit.PIN")
+        try await settle(editor)
+        XCTAssertEqual(secure(editorFields()), hidden - 1)
+        try shootEditor()
+        // The next draft starts with everything hidden.
+        model.draftDecision = { .discard }
+        model.beginCard()
+        try await settle(editor)
+        XCTAssertEqual(secure(editorFields()), hidden)
+        editor.close()
+        model.draft = nil
+        model.lock()
+    }
+
     func testKeyFileAndReveal() async throws {
         let model = VaultModel()
         let key = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -83,7 +83,7 @@ struct RestoreView: View {
                 }.frame(height: 180)
             }
             DisclosureGroup("Different credentials") {
-                SecureField("Backup password", text: $password)
+                SecretField(model: model, id: "backup", title: "Backup password", text: $password)
                 Button(keyFile?.lastPathComponent ?? "Choose key file…") {
                     let panel = NSOpenPanel()
                     panel.allowsMultipleSelection = false
@@ -136,12 +136,22 @@ struct KeyChangeView: View {
             Text("The whole key is replaced when the file is saved. Until then the file opens with the current key.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Form {
-                SecureField("Current password", text: $current)
+                LabeledContent("Current password") {
+                    SecretField(model: model, id: "key.current", title: "Current password", text: $current)
+                        .labelsHidden()
+                }
                 Button(currentKey?.lastPathComponent ?? "Current key file (if any)…") { pick { currentKey = $0 } }
                     .buttonStyle(.link)
                 Divider()
-                SecureField("New password (blank keeps it)", text: $password)
-                SecureField("Confirm new password", text: $confirmation)
+                LabeledContent("New password (blank keeps it)") {
+                    SecretField(model: model, id: "key.new", title: "New password", text: $password).labelsHidden()
+                }
+                LabeledContent("Confirm new password") {
+                    SecretField(
+                        model: model, id: "key.new", title: "Confirm new password", text: $confirmation,
+                        button: false
+                    ).labelsHidden()
+                }
                 Picker("Key file", selection: $keyMode) {
                     Text("Keep").tag(0)
                     Text("Remove").tag(1)

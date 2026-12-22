@@ -25,8 +25,6 @@ struct NativeRoot: View {
 private struct UnlockView: View {
     @ObservedObject var model: VaultModel
 
-    @FocusState private var passwordFocus: Bool
-
     var body: some View {
         ZStack {
             LinearGradient(
@@ -51,11 +49,12 @@ private struct UnlockView: View {
                             Button("Change…") { model.chooseFile() }.buttonStyle(.link)
                         }
                         .help(file.path)
-                        SecureField("Master password", text: $model.password)
-                            .textFieldStyle(.roundedBorder).controlSize(.large)
-                            .focused($passwordFocus).onSubmit { model.unlock() }
-                            .onAppear { passwordFocus = true }
-                            .onChange(of: file) { _ in passwordFocus = true }
+                        // A new identity per file puts the focus back in the field.
+                        SecretField(
+                            model: model, id: "unlock", title: "Master password", text: $model.password,
+                            autofocus: true, submit: { model.unlock() }
+                        )
+                        .textFieldStyle(.roundedBorder).controlSize(.large).id(file)
                         HStack {
                             Button {
                                 model.chooseFile(key: true)

@@ -507,7 +507,9 @@ struct EditorView: View {
                 }
             }
             if draft.masked.contains(name) && draft.id != nil {
-                SecureField("Leave blank to keep unchanged", text: binding(name))
+                SecretField(
+                    model: model, id: "edit." + name, title: fieldLabel(name), text: binding(name),
+                    prompt: "Leave blank to keep unchanged")
                 Toggle(
                     "Clear value",
                     isOn: Binding(
@@ -516,7 +518,9 @@ struct EditorView: View {
                 ).font(.caption)
             } else if secret {
                 HStack {
-                    SecureField(CreditCard.fields.first { $0.key == name }?.placeholder ?? "", text: binding(name))
+                    SecretField(
+                        model: model, id: "edit." + name, title: fieldLabel(name), text: binding(name),
+                        prompt: CreditCard.fields.first { $0.key == name }?.placeholder ?? "")
                     if name == "Password" {
                         Button {
                             model.showGenerator = true

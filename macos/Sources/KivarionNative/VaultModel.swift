@@ -7,6 +7,8 @@ final class VaultModel: ObservableObject {
     @Published private(set) var file: URL?
     @Published var keyFile: URL?
     @Published var password = ""
+    /// Password fields shown as text while they are being typed.
+    @Published var shownSecrets: Set<String> = []
     @Published var opening = false
     @Published var error: String?
     @Published private(set) var info: VaultInfo?
@@ -148,6 +150,7 @@ final class VaultModel: ObservableObject {
             error = "Enter a password or choose a key file."
             return
         }
+        hideSecrets()
         let reader = VaultSession()
         session = reader
         opening = true
@@ -335,6 +338,7 @@ final class VaultModel: ObservableObject {
     }
 
     func conceal() {
+        hideSecrets()
         revealTask?.cancel()
         revealed = nil
     }
