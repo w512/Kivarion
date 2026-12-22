@@ -4,7 +4,7 @@ A native KeePass password manager for macOS 13 and later. The SwiftUI and AppKit
 
 **Development preview. Use disposable databases only.** The [pre-release audit](docs/Audit.md) describes the data loss bugs fixed so far and the remaining limits. The last cross-platform Tauri client is available from the Git tag `last-tauri` and branch `legacy/tauri`.
 
-[Roadmap](docs/KivarionNativePlan.md) · [Feature matrix](docs/FeatureMatrix.md)
+[Release checklist](docs/Release.md) · [Design notes](docs/Design.md) · [KDBX support](docs/KDBX.md)
 
 ## Build on macOS
 
@@ -16,7 +16,7 @@ rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
 open "target/Kivarion Native.app"
 ```
 
-The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Developer ID signing is a separate step described in [the session protection notes](docs/Stage6.md).
+The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Developer ID signing is a separate step described in [the design notes](docs/Design.md).
 
 To try the app, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. For KDBX 4.0, choose **Create 4.1 Copy…** to enable editing. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
 
@@ -38,7 +38,7 @@ bun test
 bun run verify
 ```
 
-The optional [performance comparison](docs/Stage8.md) needs the Git tag `last-tauri` and Python 3. It builds a disposable copy under `target/`.
+The optional [performance comparison](docs/Design.md) needs the Git tag `last-tauri` and Python 3. It builds a disposable copy under `target/`.
 
 ## License
 
