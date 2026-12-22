@@ -23,6 +23,13 @@ tauri-build = { version = "2", features = [] }
 # headers) through the invoke handler in the tests at the bottom of lib.rs.
 tauri = { version = "2", features = ["test"] }
 
+# Rust 1.95's default stripping of build dependencies can produce proc-macro
+# dylibs rejected by macOS 27's dyld (mis-aligned LINKEDIT string pool).
+# https://github.com/rust-lang/rust/issues/157750
+# This affects host-only build tools, not the release application's strip setting.
+[profile.release.build-override]
+strip = "none"
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
