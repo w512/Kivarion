@@ -10,6 +10,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
     /// Covers the window while it is minimised, so the Dock shows no data.
     private var cover: NSView?
     private var quitting = false
+    private(set) var licenses: NSWindow?
 
     /// Where Touch ID passwords are kept by this build, in words.
     public static var keychainStorage: String { KeychainBiometrics().storage }
@@ -34,7 +35,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
             contentRect: NSRect(x: 0, y: 0, width: 1140, height: 730),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "Kivarion Native"
+        window.title = "Kivarion"
         // Keep the title bar under AppKit control when SwiftUI switches to NavigationSplitView.
         let host = NSHostingView(rootView: NativeRoot(model: model))
         if let content = window.contentView {
@@ -163,7 +164,37 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
     }
 
     @objc private func quitApplication() { NSApp.terminate(nil) }
-    @objc private func closeWindow() { window?.performClose(nil) }
+    /// The licenses and About windows close on their own; the main window
+    /// waits for the queue.
+    @objc private func closeWindow() { (auxiliary(NSApp.keyWindow) ?? window)?.performClose(nil) }
+    func auxiliary(_ key: NSWindow?) -> NSWindow? {
+        guard let key, key !== window, key.sheetParent == nil,
+            key.styleMask.contains(.closable), NSApp.modalWindow == nil
+        else { return nil }
+        return key
+    }
+
+    @objc private func about() {
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: AboutText.credits])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func showLicenses() {
+        if licenses == nil {
+            let panel = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 560),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered, defer: false)
+            panel.title = "Open Source Licenses"
+            panel.contentView = NSHostingView(rootView: LicensesView(components: Component.bundled()))
+            panel.contentMinSize = NSSize(width: 600, height: 320)
+            panel.isReleasedWhenClosed = false
+            panel.isRestorable = false
+            panel.center()
+            licenses = panel
+        }
+        licenses?.makeKeyAndOrderFront(nil)
+    }
     @objc private func openFile() {
         show()
         model.chooseFile()
@@ -206,6 +237,10 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
     }
 
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(about) || item.action == #selector(showLicenses) {
+            return NSApp.modalWindow == nil
+        }
+        if item.action == #selector(closeWindow), auxiliary(NSApp.keyWindow) != nil { return true }
         if dialogActive || composing || model.saving || model.busy != nil || model.covered
             || model.working != nil
         {
@@ -234,15 +269,19 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
             item.submenu = sub
             return sub
         }
-        let app = menu("Kivarion Native")
+        let app = menu("Kivarion")
         app.addItem(
-            withTitle: "About Kivarion Native",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+            withTitle: "About Kivarion",
+            action: #selector(about), keyEquivalent: ""
+        ).target = self
+        app.addItem(
+            withTitle: "Open Source Licenses…", action: #selector(showLicenses), keyEquivalent: ""
+        ).target = self
         app.addItem(.separator())
         app.addItem(
-            withTitle: "Hide Kivarion Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            withTitle: "Hide Kivarion", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(
-            withTitle: "Quit Kivarion Native", action: #selector(quitApplication),
+            withTitle: "Quit Kivarion", action: #selector(quitApplication),
             keyEquivalent: "q"
         ).target = self
         app.insertItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",", at: 1)

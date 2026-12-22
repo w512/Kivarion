@@ -1,8 +1,9 @@
 import AppKit
 import SQLite3
 
-/// Settings of this client only. They live in its own defaults domain, so
-/// nothing of Kivarion 1.8 is read implicitly or ever removed.
+/// Settings of this client. Kivarion 1.8 shares the bundle identifier but kept
+/// its settings in WebKit storage, so they are read only by an explicit import
+/// and never removed. A reset deletes known keys, not the whole domain.
 @MainActor
 final class Preferences {
     static let limits = (autoLock: 0...1440, clipboard: 0...600)

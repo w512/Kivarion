@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Collect the notices of everything linked into the app into one JSON file.
+
+    python3 scripts/licenses.py target/Licenses.json
+
+The list comes from Cargo.lock for both architectures, without build tools and
+proc macros. A component without a license text stops the build.
+"""
+import html
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+os.chdir(Path(__file__).resolve().parents[1])
+TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+STORED = Path("macos/Resources/Licenses")
+# Published without a license file: the expression expected and the stored text.
+MISSING = {
+    "blake2b_simd": ("MIT", "blake2b_simd.txt"),
+    "block-modes": ("MIT OR Apache-2.0", "Apache-2.0.txt"),
+    "uniffi": ("MPL-2.0", "MPL-2.0.txt"),
+    "uniffi_core": ("MPL-2.0", "MPL-2.0.txt"),
+    "uniffi_pipeline": ("MPL-2.0", "MPL-2.0.txt"),
+}
+# Parts of the Rust standard library for other systems.
+FOREIGN = re.compile(r"windows|wasi|wit-|hermit|moto|vex|r-efi|fortanix|dlmalloc|unwinding")
+NOTICE = re.compile(r"(licen[sc]e|copying|notice|unlicense|copyright)", re.I)
+
+
+def output(*command):
+    return subprocess.check_output(command, text=True)
+
+
+def toolchain(program):
+    name = os.environ.get("KIVARION_TOOLCHAIN", "stable")
+    return output("rustup", "which", "--toolchain", name, program).strip()
+
+
+def linked(cargo):
+    found = set()
+    for target in TARGETS:
+        tree = output(cargo, "tree", "--locked", "-p", "kivarion-ffi", "--target", target,
+                      "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
+        found |= {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
+    return {(name, version.removeprefix("v")) for name, version in found}
+
+
+def texts(package):
+    """One license is enough where the author offers a choice; notices always stay."""
+    folder = Path(package["manifest_path"]).parent
+    files = sorted(f for f in folder.iterdir() if f.is_file() and NOTICE.match(f.name))
+    if not files:
+        expected, name = MISSING.get(package["name"], (None, None))
+        if expected is None or package["license"] != expected:
+            sys.exit(f"No license text for {package['name']} {package['version']} "
+                     f"({package['license']}). Add it to {STORED} and scripts/licenses.py.")
+        files = [STORED / name]
+    mit = [f for f in files if re.search(r"MIT", f.name)]
+    if mit and "MIT" in package["license"]:
+        files = mit + [f for f in files if re.match(r"(?i)notice|copyright|license-unicode", f.name)]
+    return "\n\n".join(f.read_text(encoding="utf-8").strip("\r\n") for f in files)
+
+
+def standard_library():
+    root = Path(output(toolchain("rustc"), "--print", "sysroot").strip()) / "share/doc/rust"
+    page = root / "COPYRIGHT-library.html"
+    if not page.exists():
+        sys.exit(f"{page} is missing. Reinstall the toolchain with rustup.")
+    version = output(toolchain("rustc"), "--version").split()[1]
+    head, *parts = re.split(r"(?=<h3>📦)", page.read_text(encoding="utf-8"))
+    parts = [p for p in parts if not FOREIGN.match(re.match(r"<h3>📦\s*(\S+)", p)[1])]
+    body = head[head.index('<h2 id="longer-version">'):] + "".join(parts)
+    plain = html.unescape(re.sub(r"<[^>]+>", "", body))
+    plain = re.sub(r"\n[ \t]*(\n[ \t]*)+", "\n\n", plain).strip()
+    licenses = [(root / "licenses" / f"{name}.txt").read_text(encoding="utf-8").strip("\n")
+                for name in ("MIT", "Apache-2.0")]
+    return dict(name="Rust standard library", version=version, license="MIT OR Apache-2.0",
+                url="https://github.com/rust-lang/rust", text="\n\n".join([plain, *licenses]))
+
+
+def main(destination):
+    cargo = toolchain("cargo")
+    known = {}
+    for target in TARGETS:
+        data = output(cargo, "metadata", "--locked", "--format-version", "1", "--filter-platform", target)
+        known |= {(p["name"], p["version"]): p for p in json.loads(data)["packages"]}
+    entries = [standard_library()]
+    for key in linked(cargo):
+        package = known[key]
+        if package["name"].startswith("kivarion-"):
+            continue
+        name = package["name"]
+        note = ""
+        if package["source"] is None:
+            note = "This copy is modified. The changes are in docs/keepass-0.18.9.patch in the Kivarion source.\n\n"
+        elif package["license"] == "MPL-2.0":
+            note = f"The unmodified source is available at https://crates.io/crates/{name}/{package['version']}\n\n"
+        entries.append(dict(name=name, version=package["version"],
+                            license=package["license"].replace("/", " OR "),
+                            url=package["repository"] or f"https://crates.io/crates/{name}",
+                            text=note + texts(package)))
+    entries.sort(key=lambda e: (e["name"].lower(), e["version"]))
+    version = output("plutil", "-extract", "CFBundleShortVersionString", "raw", "macos/Resources/Info.plist").strip()
+    entries.insert(0, dict(name="Kivarion", version=version, license="GPL-3.0-only",
+                           url="https://github.com/w512/Kivarion", text=Path("LICENSE").read_text().strip("\n")))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(entries, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"{destination}: {len(entries)} components")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    main(Path(sys.argv[1]).absolute())

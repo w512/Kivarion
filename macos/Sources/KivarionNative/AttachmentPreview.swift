@@ -12,7 +12,7 @@ import Quartz
 /// directory. Those are the system's, protected by the user account only.
 final class AttachmentPreview: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     static let defaultRoot = FileManager.default.temporaryDirectory
-        .appendingPathComponent("app.kivarion.native.preview-quicklook", isDirectory: true)
+        .appendingPathComponent("us.blokhin.kivarion-quicklook", isDirectory: true)
     let root: URL
     private(set) var file: URL?
     /// Presents the panel; tests replace it.

@@ -2,14 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Kivarion Native</string>
-    <key>CFBundleDisplayName</key><string>Kivarion Native</string>
+    <key>CFBundleName</key><string>Kivarion</string>
+    <key>CFBundleDisplayName</key><string>Kivarion</string>
     <key>CFBundleExecutable</key><string>Kivarion</string>
-    <key>CFBundleIdentifier</key><string>app.kivarion.native.preview</string>
+    <key>CFBundleIdentifier</key><string>us.blokhin.kivarion</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Kivarion.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>2.0.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Nick Blokhin</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>

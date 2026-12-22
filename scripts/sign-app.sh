@@ -5,13 +5,13 @@
 #   SIGN_IDENTITY="Developer ID Application: …" \
 #   PROVISION_PROFILE=path/to/profile.provisionprofile ./scripts/sign-app.sh
 #
-# The profile decides the App ID. The keychain group is this client's own,
-# never the one of Kivarion 1.8 (846SRM4STF.us.blokhin.kivarion).
+# The profile decides the App ID. The bundle identifier is that of Kivarion 1.8,
+# but the keychain group is this client's own (….native), never the one of Kivarion 1.8 (846SRM4STF.us.blokhin.kivarion).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?Set SIGN_IDENTITY}"
 : "${PROVISION_PROFILE:?Set PROVISION_PROFILE}"
-bundle="target/Kivarion Native.app"
+bundle="target/Kivarion.app"
 [ -d "$bundle" ] || ./scripts/build-app.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,7 +41,7 @@ if ! security find-identity -v -p codesigning | grep -q "$signer"; then
 fi
 app_id=$(plutil -extract Entitlements.com\\.apple\\.application-identifier raw -o - "$work/profile.plist")
 team=$(plutil -extract TeamIdentifier.0 raw -o - "$work/profile.plist")
-group="$team.$(plutil -extract CFBundleIdentifier raw -o - macos/Resources/Info.plist)"
+group="$team.$(plutil -extract CFBundleIdentifier raw -o - macos/Resources/Info.plist).native"
 if [ "$group" = "$team.us.blokhin.kivarion" ]; then
     echo "Refusing the keychain group of Kivarion 1.8" >&2
     exit 1

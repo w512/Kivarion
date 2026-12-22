@@ -26,9 +26,9 @@ protocol BiometricStore: AnyObject, Sendable {
     @discardableResult func deleteAll() -> Bool
 }
 
-/// Keychain items of this client only: the service is its development bundle
-/// identifier, so neither queries nor deletion can reach the items of
-/// Kivarion 1.8 (service "Kivarion").
+/// Keychain items of this client only. The app has the bundle identifier of
+/// Kivarion 1.8 but not its service ("Kivarion") or keychain group, so neither
+/// queries nor deletion can reach the passwords saved by the old client.
 ///
 /// A build signed with a provisioning profile keeps passwords in the data
 /// protection keychain behind `biometryCurrentSet`: the Secure Enclave asks
@@ -36,7 +36,7 @@ protocol BiometricStore: AnyObject, Sendable {
 /// Without that entitlement (development builds) the login keychain is used
 /// and this class asks for Touch ID before every read and write.
 final class KeychainBiometrics: BiometricStore, @unchecked Sendable {
-    static let service = "app.kivarion.native.preview"
+    static let service = "us.blokhin.kivarion"
     let service: String
     /// A file keychain for tests; nil means the user's keychains.
     let keychain: SecKeychain?

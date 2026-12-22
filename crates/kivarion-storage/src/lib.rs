@@ -1,4 +1,4 @@
-//! Disk access for Kivarion Native: versioned reads, the save lock shared with
+//! Disk access for Kivarion: versioned reads, the save lock shared with
 //! the Tauri client, atomic replacement and backup rotation.
 //!
 //! Ported from `src-tauri/src/files.rs` and `access.rs` of Kivarion without the

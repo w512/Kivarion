@@ -13,10 +13,10 @@ Install Xcode and rustup with the stable toolchain. From the repository root run
 ```sh
 rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/build-app.sh
-open "target/Kivarion Native.app"
+open "target/Kivarion.app"
 ```
 
-The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Developer ID signing is a separate step described in [the design notes](docs/Design.md).
+The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. Signed and notarized disk images are built locally as described in [the release checklist](docs/Release.md) (in Russian).
 
 To try the app, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. For KDBX 4.0, choose **Create 4.1 Copy…** to enable editing. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
 
