@@ -499,9 +499,11 @@ extension VaultModel {
                 }
             }
         }
-        draft = EntryDraft(
+        var start = EntryDraft(
             id: item?.row.id, parent: parent, template: item?.template, original: values, masked: masked,
             fields: values)
+        start.attachments = item?.attachments ?? []
+        draft = start
     }
 
     @discardableResult

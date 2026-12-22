@@ -74,6 +74,10 @@ pub struct EntryChanges {
     pub protection: HashMap<String, bool>,
     /// Only for a new entry: `credit-card:v1`.
     pub template: Option<String>,
+    /// Names of attachments to remove; the history version keeps them.
+    pub detached: Vec<String>,
+    /// Attachments to add after that. A taken name gets a number.
+    pub attached: Vec<(String, Zeroizing<Vec<u8>>)>,
 }
 
 pub(crate) fn template(entry: &Entry) -> Option<&str> {
@@ -386,8 +390,12 @@ impl Session {
         &self,
         id: Option<String>,
         parent: String,
-        changes: EntryChanges,
+        mut changes: EntryChanges,
     ) -> Result<String> {
+        let attached = std::mem::take(&mut changes.attached);
+        if !attached.iter().all(|(name, _)| valid_attachment_name(name)) {
+            return Err(Error::Invalid);
+        }
         self.change(|db| {
             let names = changes
                 .fields
@@ -434,6 +442,14 @@ impl Session {
                 }
                 None => (HashMap::new(), changes.template.is_some()),
             };
+            let entry = existing.and_then(|eid| db.entry(eid));
+            for name in &changes.detached {
+                entry
+                    .as_ref()
+                    .and_then(|e| e.attachment_by_name(name))
+                    .ok_or(Error::NotFound)?;
+            }
+            let files = !attached.is_empty() || !changes.detached.is_empty();
             for name in &changes.removed {
                 fields.remove(name).ok_or(Error::NotFound)?;
             }
@@ -505,12 +521,27 @@ impl Session {
                 });
             }
             entry.fields = fields;
-            let changed = *entry != previous;
+            let changed = files || *entry != previous;
             if changed {
                 entry.times.last_modification = Some(Times::now());
                 if existing.is_some() {
                     push_history(db, eid, previous);
                 }
+            }
+            // After the history: a removed attachment stays in the file only
+            // because that version refers to it.
+            let mut entry = db.entry_mut(eid).ok_or(Error::NotFound)?;
+            for name in &changes.detached {
+                entry.remove_attachment_by_name(name);
+            }
+            for (name, mut data) in attached {
+                let taken: Vec<String> = entry
+                    .as_ref()
+                    .attachments_named()
+                    .map(|(n, _)| n.to_owned())
+                    .collect();
+                let name = unique_attachment_name(&taken, &name);
+                entry.add_attachment(name, Value::protected(std::mem::take(&mut *data)));
             }
             Ok((eid.uuid().to_string(), changed || existing.is_none()))
         })

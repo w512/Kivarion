@@ -20,6 +20,15 @@ struct EntryDraft {
     var existing: Set<String>
     var removed: Set<String> = []
     var renamed: [String: String] = [:]
+    /// Attachments the entry has, and those of them to delete.
+    var attachments: [AttachmentInfo] = []
+    var detached: Set<String> = []
+    /// Files to add. Rust holds their bytes until the draft is gone.
+    var attached: [AttachmentFile] = []
+    /// Files still being read.
+    var reading = 0
+    /// Tells a late file which draft it was chosen for.
+    let token = UUID()
 
     init(
         id: String?, parent: String, template: String? = nil, original: [String: String],
@@ -55,15 +64,20 @@ struct EntryDraft {
     }
     var changed: Bool {
         !changes.isEmpty || !removed.isEmpty || !renamed.isEmpty || !protection.isEmpty
-            || (id == nil && template != nil)
+            || (id == nil && template != nil) || !detached.isEmpty || !attached.isEmpty || reading > 0
     }
     var entryChanges: EntryChanges {
         EntryChanges(
             fields: changes, removed: removed.sorted(), renamed: renamed, protection: protection,
-            template: id == nil ? template : nil)
+            template: id == nil ? template : nil, detached: detached.sorted(), attached: attached)
     }
-    /// Card fields that keep the entry from being saved.
+    /// Names a new file must not take.
+    var attachmentNames: [String] {
+        attachments.map(\.name).filter { !detached.contains($0) } + attached.map { $0.name() }
+    }
+    /// What keeps the entry from being saved.
     var problem: String? {
+        if reading > 0 { return "Wait until the attachment is read, then save again." }
         guard isCard else { return nil }
         return CreditCard.fields.lazy.compactMap { CreditCard.error($0.key, self.fields[$0.key] ?? "") }.first
     }
@@ -126,6 +140,11 @@ struct EntryDraft {
         baseline[new] = baseline.removeValue(forKey: old)
         return true
     }
+}
+
+extension AttachmentFile {
+    /// Two files in a draft may have one name.
+    var identity: ObjectIdentifier { ObjectIdentifier(self) }
 }
 
 extension VaultModel {
@@ -226,24 +245,26 @@ extension VaultModel {
 
     /// The size is checked before a byte is read: a large file is added only
     /// once confirmed.
-    func addAttachment(from url: URL) {
-        guard let item = changeable, let reader = session, allowEditing() else { return }
+    private func attachable(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
             values.isRegularFile == true
         else {
             error = "Choose a file to attach."
-            return
+            return false
         }
         let size = Int64(values.fileSize ?? 0)
         if size > Self.largeAttachment {
             let text = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-            guard
-                ask(
-                    "Attach a large file?",
-                    "\(url.lastPathComponent) is \(text). Attachments are stored inside the database: every save encrypts them again and every backup and history version keeps a copy.",
-                    "Attach")
-            else { return }
+            return ask(
+                "Attach a large file?",
+                "\(url.lastPathComponent) is \(text). Attachments are stored inside the database: every save encrypts them again and every backup and history version keeps a copy.",
+                "Attach")
         }
+        return true
+    }
+
+    func addAttachment(from url: URL) {
+        guard let item = changeable, let reader = session, allowEditing(), attachable(url) else { return }
         let id = item.row.id
         let work = beginWork("Adding attachment…")
         featureTask = Task { [weak self] in
@@ -258,6 +279,41 @@ extension VaultModel {
                 self?.endWork(work)
                 guard let self, self.session === reader else { return }
                 self.report(error, [.Invalid: "This file name cannot be used for an attachment."])
+            }
+        }
+    }
+
+    /// The editor's button: the file joins the draft, not the entry.
+    func chooseDraftAttachment() {
+        guard draft != nil else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Add Attachment"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        attachToDraft(from: url)
+    }
+
+    /// Reads the file now, so what is saved is what was chosen.
+    func attachToDraft(from url: URL) {
+        guard let token = draft?.token, let reader = session, attachable(url), draft?.token == token else { return }
+        let taken = draft?.attachmentNames ?? []
+        draft?.reading += 1
+        featureTask = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try AttachmentFile.read(path: url.path, taken: taken) }
+            }.value
+            guard let self, self.session === reader, self.draft?.token == token else { return }
+            self.draft?.reading -= 1
+            switch result {
+            case .success(let file): self.draft?.attached.append(file)
+            case .failure(let error):
+                self.report(
+                    error,
+                    [
+                        .Invalid: "This file name cannot be used for an attachment.",
+                        .Access: "Could not read \(url.lastPathComponent).",
+                    ])
             }
         }
     }

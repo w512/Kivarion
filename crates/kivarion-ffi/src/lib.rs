@@ -163,6 +163,43 @@ pub struct EntryChanges {
     pub renamed: std::collections::HashMap<String, String>,
     pub protection: std::collections::HashMap<String, bool>,
     pub template: Option<String>,
+    /// Attachments to remove, then the files to add.
+    pub detached: Vec<String>,
+    pub attached: Vec<Arc<AttachmentFile>>,
+}
+
+/// A file read for an entry that is still being edited. The bytes stay here
+/// and are dropped with the draft.
+#[derive(uniffi::Object)]
+pub struct AttachmentFile {
+    name: String,
+    data: zeroize::Zeroizing<Vec<u8>>,
+}
+
+#[uniffi::export]
+impl AttachmentFile {
+    /// Reads the file at `path`; the caller confirmed its size first. The
+    /// name gets a number if one of `taken` has it.
+    #[uniffi::constructor]
+    pub fn read(path: String, taken: Vec<String>) -> Result<Arc<Self>, VaultError> {
+        let path = std::path::Path::new(&path);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| core::valid_attachment_name(n))
+            .ok_or(VaultError::Invalid)?;
+        let data = std::fs::read(path).map_err(|_| VaultError::Access)?;
+        Ok(Arc::new(Self {
+            name: core::unique_attachment_name(&taken, name),
+            data: data.into(),
+        }))
+    }
+    pub fn name(&self) -> String {
+        self.name.clone()
+    }
+    pub fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
 }
 
 #[derive(uniffi::Enum)]
@@ -516,6 +553,13 @@ impl VaultSession {
             renamed: changes.renamed,
             protection: changes.protection,
             template: changes.template,
+            detached: changes.detached,
+            // Copied: after a refused save the draft still has its files.
+            attached: changes
+                .attached
+                .iter()
+                .map(|f| (f.name.clone(), f.data.clone()))
+                .collect(),
         };
         Ok(self.inner.update_entry(id, parent, changes)?)
     }

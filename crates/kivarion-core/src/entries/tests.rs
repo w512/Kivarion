@@ -845,3 +845,78 @@ fn a_group_reports_its_custom_icon() {
     assert_eq!(group.custom_icon.as_deref(), Some(icon.as_str()));
     assert_eq!(opened.custom_icon_data(&icon).unwrap(), PNG);
 }
+
+#[test]
+fn an_edit_changes_fields_and_attachments_in_one_step() {
+    let (s, root) = create();
+    let file = |name: &str, data: &[u8]| (name.to_string(), Zeroizing::new(data.to_vec()));
+    let names = |s: &Session, id: &str| -> Vec<String> {
+        let list = s.get_entry(id).unwrap().attachments;
+        list.into_iter().map(|a| a.name).collect()
+    };
+    // A new entry takes its files at once, without a history version.
+    let id = s
+        .update_entry(
+            None,
+            root.clone(),
+            EntryChanges {
+                fields: fields(&[("Title", "A")]),
+                attached: vec![file("old.txt", b"old"), file("keep.txt", b"keep")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(names(&s, &id), ["keep.txt", "old.txt"]);
+    assert_eq!(s.get_entry(&id).unwrap().history_count, 0);
+
+    // Refused edits change neither the fields nor the files.
+    let revision = s.save_status().unwrap().revision;
+    let edit = |changes| s.update_entry(Some(id.clone()), root.clone(), changes);
+    let refused = [
+        (
+            vec!["missing".to_string()],
+            file("new.txt", b""),
+            Error::NotFound,
+        ),
+        (
+            vec!["old.txt".to_string()],
+            file("a/b", b""),
+            Error::Invalid,
+        ),
+    ];
+    for (detached, attached, error) in refused {
+        let result = edit(EntryChanges {
+            fields: fields(&[("Title", "B")]),
+            detached,
+            attached: vec![attached],
+            ..Default::default()
+        });
+        assert_eq!(result.err(), Some(error));
+    }
+    assert_eq!(s.get_entry(&id).unwrap().row.title, "A");
+    assert_eq!(names(&s, &id), ["keep.txt", "old.txt"]);
+    assert_eq!(s.save_status().unwrap().revision, revision);
+
+    // One revision and one version; a name given up is free, a taken one
+    // gets a number.
+    edit(EntryChanges {
+        fields: fields(&[("Title", "B")]),
+        detached: vec!["old.txt".into()],
+        attached: vec![file("old.txt", b"new"), file("KEEP.txt", b"second")],
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(s.save_status().unwrap().revision, revision + 1);
+    let (s, _dir) = reopen(&s);
+    let detail = s.get_entry(&id).unwrap();
+    assert_eq!((detail.row.title.as_str(), detail.history_count), ("B", 1));
+    assert_eq!(names(&s, &id), ["KEEP (2).txt", "keep.txt", "old.txt"]);
+    let data = |name: &str| s.attachment_data(&id, name).unwrap().to_vec();
+    assert_eq!(data("old.txt"), b"new");
+    assert_eq!(data("KEEP (2).txt"), b"second");
+    // The version before the edit still has the removed file.
+    s.restore_version(&id, s.history(&id).unwrap()[0].index)
+        .unwrap();
+    assert_eq!(names(&s, &id), ["keep.txt", "old.txt"]);
+    assert_eq!(*s.attachment_data(&id, "old.txt").unwrap(), b"old");
+}

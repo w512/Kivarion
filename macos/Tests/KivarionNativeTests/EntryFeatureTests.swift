@@ -75,6 +75,68 @@ final class EntryFeatureTests: XCTestCase {
         await model.detailTask?.value
     }
 
+    func testAttachmentsInTheEditor() async throws {
+        let model = VaultModel()
+        _ = try await makeVault(model)
+        func names() -> [String]? { model.detail?.attachments.map(\.name) }
+
+        // A new entry can have a file before it is saved.
+        model.beginEntry()
+        model.draft?.fields["Title"] = "Files"
+        let note = try file("note.txt", Data("first".utf8))
+        model.attachToDraft(from: note)
+        // Saving does not leave behind a file that is still being read.
+        XCTAssertFalse(model.resolveDraft(.save))
+        XCTAssertNotNil(model.draft)
+        await model.featureTask?.value
+        XCTAssertEqual(model.draft?.attached.map { $0.name() }, ["note.txt"])
+        // What was chosen is saved, whatever happens to the file later.
+        try FileManager.default.removeItem(at: note)
+        XCTAssertTrue(model.resolveDraft(.save))
+        await settle(model)
+        XCTAssertEqual(names(), ["note.txt"])
+
+        // Closing without saving changes nothing.
+        let id = try XCTUnwrap(model.detail?.row.id)
+        model.beginEntry(model.detail)
+        XCTAssertEqual(model.draft?.changed, false)
+        model.draft?.detached.insert("note.txt")
+        model.attachToDraft(from: try file("other.txt", Data("other".utf8)))
+        await model.featureTask?.value
+        XCTAssertEqual(model.draft?.changed, true)
+        if let folder = ProcessInfo.processInfo.environment["NATIVE_TEST_SECRETS"] {
+            try await snapshot(model, to: URL(fileURLWithPath: folder + "/editor-files.png"))
+        }
+        XCTAssertTrue(model.resolveDraft(.discard))
+        XCTAssertEqual(try model.session?.getEntry(entryId: id).attachments.map(\.name), ["note.txt"])
+
+        // One Save changes a field, deletes a file and adds two.
+        model.beginEntry(model.detail)
+        model.draft?.fields["Title"] = "Edited"
+        model.attachToDraft(from: try file("NOTE.txt", Data("second".utf8)))
+        await model.featureTask?.value
+        XCTAssertEqual(model.draft?.attached.map { $0.name() }, ["NOTE (2).txt"])
+        model.draft?.detached.insert("note.txt")
+        model.attachToDraft(from: try file("other.txt", Data("other".utf8)))
+        await model.featureTask?.value
+        XCTAssertTrue(model.resolveDraft(.save))
+        await settle(model)
+        XCTAssertEqual(names(), ["NOTE (2).txt", "other.txt"])
+        XCTAssertEqual(model.detail?.row.title, "Edited")
+        XCTAssertEqual(model.detail?.historyCount, 1)
+
+        // A file read for a draft that is gone does not reach the next one.
+        model.beginEntry(model.detail)
+        model.attachToDraft(from: try file("late.txt", Data("late".utf8)))
+        XCTAssertTrue(model.resolveDraft(.discard))
+        model.beginEntry(model.detail)
+        await model.featureTask?.value
+        XCTAssertEqual(model.draft?.attached.count, 0)
+        XCTAssertEqual(model.draft?.reading, 0)
+        XCTAssertTrue(model.resolveDraft(.discard))
+        model.lock()
+    }
+
     func testIconsLoadAfterAnotherOpening() async throws {
         let model = VaultModel()
         let url = try await makeVault(model)

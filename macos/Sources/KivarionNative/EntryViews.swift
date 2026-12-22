@@ -475,6 +475,8 @@ struct EditorView: View {
                         ForEach(draft.customNames, id: \.self) { name in
                             fieldEditor(draft, name, custom: true)
                         }
+                        Divider()
+                        attachmentEditor(draft)
                         Text(
                             model.status?.autosave == true
                                 ? "Saved entries are written to the file automatically."
@@ -485,6 +487,60 @@ struct EditorView: View {
             }.frame(minWidth: 340)
                 .sheet(isPresented: $model.showGenerator) { GeneratorView(model: model) }
         }
+    }
+
+    @ViewBuilder private func attachmentEditor(_ draft: EntryDraft) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Attachments").font(.headline)
+                if draft.reading > 0 { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Add File…") { model.chooseDraftAttachment() }.disabled(draft.reading > 0)
+            }
+            ForEach(draft.attachments, id: \.name) { file in
+                let gone = draft.detached.contains(file.name)
+                attachmentRow(file.name, file.size, note: gone ? "Deleted on Save" : nil, gone: gone) {
+                    if gone {
+                        Button("Undo") { model.draft?.detached.remove(file.name) }
+                            .accessibilityLabel("Keep \(file.name)")
+                    } else {
+                        Button {
+                            model.draft?.detached.insert(file.name)
+                        } label: {
+                            Image(systemName: "trash")
+                        }.help("Delete").accessibilityLabel("Delete \(file.name)")
+                    }
+                }
+            }
+            ForEach(draft.attached, id: \.identity) { file in
+                attachmentRow(file.name(), file.size(), note: "Added on Save", gone: false) {
+                    Button {
+                        model.draft?.attached.removeAll { $0 === file }
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                    }.help("Do not add").accessibilityLabel("Do not add \(file.name())")
+                }
+            }
+            if draft.attachments.isEmpty && draft.attached.isEmpty && draft.reading == 0 {
+                Text("No attachments").foregroundStyle(.secondary).font(.callout)
+            }
+        }
+    }
+
+    private func attachmentRow<Action: View>(
+        _ name: String, _ size: UInt64, note: String?, gone: Bool, @ViewBuilder action: () -> Action
+    ) -> some View {
+        HStack {
+            Image(systemName: "paperclip").foregroundStyle(.secondary)
+            Text(verbatim: name).strikethrough(gone).lineLimit(1).truncationMode(.middle)
+            Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+                .foregroundStyle(.secondary).font(.callout)
+            Spacer()
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            action().buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
     }
 
     @ViewBuilder private func fieldEditor(_ draft: EntryDraft, _ name: String, custom: Bool = false) -> some View {
