@@ -1,6 +1,30 @@
 import AppKit
 import SwiftUI
 
+/// The only column fills the list. AppKit resizes it with the table by the
+/// change in width alone, and a column that missed the first change stays
+/// narrow, which cuts every title.
+@MainActor private func fitColumn(_ table: NSTableView) {
+    guard let column = table.tableColumns.last else { return }
+    let before = column.width
+    table.sizeLastColumnToFit()
+    if column.width != before { table.needsDisplay = true }
+}
+
+private final class ListTable: NSTableView {
+    override func layout() {
+        fitColumn(self)
+        super.layout()
+    }
+}
+
+private final class TreeTable: NSOutlineView {
+    override func layout() {
+        fitColumn(self)
+        super.layout()
+    }
+}
+
 private func scroller(_ table: NSTableView) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.drawsBackground = false
@@ -82,7 +106,7 @@ struct GroupOutline: NSViewRepresentable {
     @ObservedObject var model: VaultModel
     func makeCoordinator() -> Coordinator { Coordinator(model) }
     func makeNSView(context: Context) -> NSScrollView {
-        let view = NSOutlineView()
+        let view = TreeTable()
         let scroll = scroller(view)
         view.setAccessibilityLabel("Groups")
         view.outlineTableColumn = view.tableColumns[0]
@@ -222,7 +246,7 @@ struct EntriesTable: NSViewRepresentable {
     @ObservedObject var model: VaultModel
     func makeCoordinator() -> Coordinator { Coordinator(model) }
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        let table = ListTable()
         let scroll = scroller(table)
         table.setAccessibilityLabel("Entries")
         table.allowsEmptySelection = true

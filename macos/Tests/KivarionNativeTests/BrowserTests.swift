@@ -176,6 +176,46 @@ final class BrowserTests: XCTestCase {
         model.lock()
     }
 
+    func testListColumnsFillTheirWidth() async throws {
+        _ = NSApplication.shared
+        for width in [1140.0, 1500.0] {
+            let model = VaultModel()
+            model.create("Widths", password: "123")
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: 700), styleMask: [.titled, .resizable],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let host = NSHostingView(rootView: NativeRoot(model: model))
+            window.contentView = host
+            window.orderFront(nil)
+            let root = try XCTUnwrap(model.groups.first?.id)
+            for index in 0..<30 {
+                _ = try model.session?.updateEntry(
+                    id: nil, parent: root,
+                    changes: EntryDraft(
+                        id: nil, parent: root, original: [:], masked: [], fields: ["Title": "Entry \(index)"]
+                    ).entryChanges)
+            }
+            model.changed(group: root)
+            await waitForList(model)
+            // No forced layout here: it hides a column left at its first width.
+            func check(_ step: String) async throws {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                let tables = descendants(host).compactMap { $0 as? NSTableView }
+                XCTAssertEqual(tables.count, 2, step)
+                for table in tables {
+                    let gap = table.bounds.width - table.tableColumns[0].width
+                    XCTAssertTrue((0...45).contains(gap), "\(step): \(type(of: table)) leaves \(gap)")
+                }
+            }
+            try await check("opened")
+            window.setContentSize(NSSize(width: width + 200, height: 700))
+            try await check("resized")
+            model.lock()
+        }
+    }
+
     func testKeyFileAndReveal() async throws {
         let model = VaultModel()
         let key = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
