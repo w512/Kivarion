@@ -51,6 +51,8 @@ final class SettingsTests: XCTestCase {
         prefs.backupDepth = 0
         XCTAssertEqual(prefs.backupDepth, 1)
         prefs.theme = .dark
+        model.order = EntryOrder(field: .modified, descending: true)
+        XCTAssertEqual(prefs.order.field, .modified)
         prefs.resize(.entries, to: 382)
         prefs.resize(.entries, to: 0)
         XCTAssertEqual(prefs.width(.entries), 382)
@@ -65,6 +67,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(NSApp.appearance)
         XCTAssertEqual(prefs.backupDepth, 3)
         XCTAssertEqual(prefs.width(.entries), 300)
+        XCTAssertEqual(model.order, EntryOrder())
         XCTAssertEqual(prefs.defaults.string(forKey: "other"), "untouched")
         XCTAssertEqual(prefs.notices.count, 1)
         XCTAssertEqual(try Data(contentsOf: path), bytes)

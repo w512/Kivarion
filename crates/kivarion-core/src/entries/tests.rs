@@ -799,3 +799,31 @@ fn renames_may_take_names_that_other_renames_give_up() {
         assert_eq!(value("C"), Some(("first".into(), false)));
     }
 }
+
+#[test]
+fn rows_carry_the_dates_the_list_is_sorted_by() {
+    let day = |d: u64| keepass::db::Times::epoch() + std::time::Duration::from_secs(d * 86_400);
+    let mut db = Database::new();
+    let root = db.root().id().uuid().to_string();
+    let mut group = db.root_mut();
+    let mut entry = group.add_entry();
+    entry.set_unprotected("Title", "Dated");
+    entry.times.creation = Some(day(1));
+    entry.times.last_modification = Some(day(2));
+    let id = entry.id().uuid().to_string();
+    let mut bare = group.add_entry();
+    bare.set_unprotected("Title", "Undated");
+    bare.times.creation = None;
+    bare.times.last_modification = None;
+    let s = Session::default();
+    s.open_with(|| Ok(Workspace::new(db, None, None))).unwrap();
+    let ms = |d| Some(day(d).and_utc().timestamp_millis());
+    for rows in [
+        s.list_entries(&root, 0, 10).unwrap(),
+        s.search("dated").unwrap(),
+    ] {
+        let dates: Vec<_> = rows.iter().map(|r| (r.created_ms, r.modified_ms)).collect();
+        assert_eq!(dates, [(ms(1), ms(2)), (None, None)]);
+    }
+    assert_eq!(s.get_entry(&id).unwrap().row.created_ms, ms(1));
+}

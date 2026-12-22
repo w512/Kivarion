@@ -129,6 +129,8 @@ pub struct Row {
     /// Standard icon (KDBX `IconID`), and the custom icon drawn instead.
     pub icon: u32,
     pub custom_icon: Option<String>,
+    pub created_ms: Option<i64>,
+    pub modified_ms: Option<i64>,
 }
 pub struct Field {
     pub name: String,
@@ -177,6 +179,11 @@ fn row(entry: &keepass::db::EntryRef<'_>) -> Row {
         username: display(entry, "UserName"),
         icon,
         custom_icon,
+        created_ms: entry.times.creation.map(|t| t.and_utc().timestamp_millis()),
+        modified_ms: entry
+            .times
+            .last_modification
+            .map(|t| t.and_utc().timestamp_millis()),
     }
 }
 

@@ -233,6 +233,22 @@ final class VaultModel: ObservableObject {
         refresh()
     }
 
+    /// Reorders the list in place: the selected entry, a draft and revealed
+    /// values stay as they are.
+    var order: EntryOrder {
+        get { preferences.order }
+        set {
+            guard newValue != preferences.order else { return }
+            objectWillChange.send()
+            preferences.order = newValue
+            reorder()
+        }
+    }
+    func reorder() {
+        let result = order.sorted(rows)
+        if result != rows { rows = result }
+    }
+
     private func refresh(preferred: String? = nil) {
         guard let reader = session else { return }
         listTask?.cancel()
@@ -242,17 +258,20 @@ final class VaultModel: ObservableObject {
         error = nil
         let filter = query
         let group = groupID
+        let order = order
         listTask = Task { [weak self] in
             do {
                 if !filter.isEmpty { try await Task.sleep(nanoseconds: 150_000_000) }
                 try Task.checkCancellation()
-                let result = try await Task.detached(priority: .userInitiated) {
+                let loaded = try await Task.detached(priority: .userInitiated) {
                     if filter.isEmpty, let group {
-                        return try reader.listEntries(groupId: group, offset: 0, limit: .max)
+                        return order.sorted(try reader.listEntries(groupId: group, offset: 0, limit: .max))
                     }
-                    return try reader.search(query: filter)
+                    return order.sorted(try reader.search(query: filter))
                 }.value
                 guard let self, self.session === reader, !Task.isCancelled else { return }
+                // The order may have been changed while the list was loading.
+                let result = self.order == order ? loaded : self.order.sorted(loaded)
                 self.rows = result
                 self.loading = false
                 let restored = preferred ?? (filter.isEmpty ? self.selectionBeforeSearch : nil)

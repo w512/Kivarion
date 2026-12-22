@@ -623,6 +623,7 @@ final class ProtectionTests: XCTestCase {
             ("kivarion-autolock-timeout", "5"), ("kivarion-lock-on-focus-loss", "true"),
             ("kivarion-clipboard-timeout", "45"), ("kivarion-biometrics-/tmp/x.kdbx", "true"),
             ("kivarion-download-site-icons", "true"), ("kivarion-theme","dark"), ("kivarion-backup-depth","6"),
+            ("kivarion-sort-by", "date"), ("kivarion-sort-desc", "true"),
             ("kivarion-password-generator-options", #"{"length":32,"symbols":false,"numbers":true}"#),
         ]
         for (key, value) in rows {
@@ -638,7 +639,8 @@ final class ProtectionTests: XCTestCase {
         sqlite3_close(db)
         let before = try Data(contentsOf: file)
         let imported = preferences.importLegacy(from: folder.appendingPathComponent("WebsiteData"))
-        XCTAssertEqual(imported.count, 7)
+        XCTAssertEqual(imported.count, 8)
+        XCTAssertEqual(preferences.order, EntryOrder(field: .created, descending: true))
         XCTAssertEqual(preferences.theme, .dark)
         XCTAssertEqual(preferences.backupDepth, 6)
         XCTAssertTrue(preferences.downloadSiteIcons)

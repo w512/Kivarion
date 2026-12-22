@@ -228,6 +228,7 @@ private struct BrowserView: View {
                         Text(model.groupName).font(.headline).lineLimit(1)
                         Spacer()
                         Text(String(model.rows.count)).monospacedDigit().foregroundStyle(.secondary)
+                        SortMenu(model: model)
                         if model.editable && !model.inside(model.parentID) {
                             Menu {
                                 Button("New Entry") { model.beginEntry() }

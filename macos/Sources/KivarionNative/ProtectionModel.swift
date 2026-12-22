@@ -127,6 +127,7 @@ extension VaultModel {
     func activity() { lastActivity = Date() }
 
     func preferencesChanged() {
+        reorder()
         session?.setBackupDepth(depth:UInt32(preferences.backupDepth))
         NSApp?.appearance=preferences.theme.appearance
         scheduleAutoLock()

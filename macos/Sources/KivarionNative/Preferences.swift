@@ -48,6 +48,17 @@ final class Preferences {
         get { defaults.object(forKey: "showGroupCounts") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "showGroupCounts") }
     }
+    var order: EntryOrder {
+        get {
+            EntryOrder(
+                field: EntryOrder.Field(rawValue: defaults.string(forKey: "sort.field") ?? "") ?? .title,
+                descending: defaults.bool(forKey: "sort.descending"))
+        }
+        set {
+            defaults.set(newValue.field.rawValue, forKey: "sort.field")
+            defaults.set(newValue.descending, forKey: "sort.descending")
+        }
+    }
     enum Column: String {
         case groups, entries
         var range: ClosedRange<Int> { self == .groups ? 170...420 : 215...520 }
@@ -76,6 +87,7 @@ final class Preferences {
         let own: Set<String> = [
             "theme", "backupDepth", "showGroupCounts", "autoLockMinutes", "lockOnFocusLoss",
             "lockOnSystemLock", "clipboardSeconds", "downloadSiteIcons", "width.groups", "width.entries",
+            "sort.field", "sort.descending",
         ]
         for key in defaults.dictionaryRepresentation().keys
         where own.contains(key) || key.hasPrefix("generator.") || key.hasPrefix("collapsed:") {
@@ -196,6 +208,13 @@ final class Preferences {
             backupDepth = depth
             imported.append("backup depth")
         }
+        // Early versions called the creation date "date".
+        if let text = values["kivarion-sort-by"],
+            let field = EntryOrder.Field(rawValue: text == "date" ? "created" : text)
+        {
+            order = EntryOrder(field: field, descending: values["kivarion-sort-desc"] == "true")
+            imported.append("sort order")
+        }
         if let text = values["kivarion-autolock-timeout"], let minutes = Int(text) {
             autoLockMinutes = minutes
             imported.append("auto-lock")
@@ -256,7 +275,7 @@ final class Preferences {
         let wanted = [
             "kivarion-autolock-timeout", "kivarion-lock-on-focus-loss", "kivarion-clipboard-timeout",
             "kivarion-download-site-icons", "kivarion-password-generator-options", "kivarion-theme",
-            "kivarion-backup-depth",
+            "kivarion-backup-depth", "kivarion-sort-by", "kivarion-sort-desc",
         ]
         for file in candidates {
             var db: OpaquePointer?

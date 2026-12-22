@@ -83,6 +83,8 @@ pub struct EntryRow {
     /// Standard icon, KDBX `IconID`; a custom icon is drawn instead if set.
     pub icon: u32,
     pub custom_icon: Option<String>,
+    pub created_ms: Option<i64>,
+    pub modified_ms: Option<i64>,
 }
 impl From<core::Row> for EntryRow {
     fn from(r: core::Row) -> Self {
@@ -93,6 +95,8 @@ impl From<core::Row> for EntryRow {
             username: r.username,
             icon: r.icon,
             custom_icon: r.custom_icon,
+            created_ms: r.created_ms,
+            modified_ms: r.modified_ms,
         }
     }
 }
