@@ -144,6 +144,15 @@ final class VaultModel: ObservableObject {
         touchIDEnabled = touchIDAvailable && url.map(preferences.touchID(for:)) == true
     }
 
+    /// Offers the database opened last. A file that is not there now, on a
+    /// disconnected disk for one, is left for another start.
+    func selectLastFile() {
+        guard file == nil, let last = preferences.lastDatabase,
+            FileManager.default.fileExists(atPath: last.path)
+        else { return }
+        selectFile(last)
+    }
+
     func unlock(viaTouchID: Bool = false) {
         guard info == nil, !opening, let file else { return }
         guard !password.isEmpty || keyFile != nil else {
@@ -656,6 +665,7 @@ extension VaultModel {
                 self.info = newInfo
                 self.groups = tree
                 self.file = url
+                self.preferences.lastDatabase = url
                 self.saving = false
                 self.afterSave = []
                 self.watch(next)

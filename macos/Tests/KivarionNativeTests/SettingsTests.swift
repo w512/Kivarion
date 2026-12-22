@@ -95,6 +95,68 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    func testLastDatabaseIsOfferedAtTheNextStart() async throws {
+        let previous = NSApp.mainMenu
+        let windows = NSApp.windowsMenu
+        defer {
+            NSApp.mainMenu = previous
+            NSApp.windowsMenu = windows
+        }
+        /// The file the unlock form shows after a start with these settings.
+        func start() -> VaultModel {
+            let next = VaultModel(preferences: prefs, biometrics: bio)
+            let delegate = NativeApplication(model: next)
+            delegate.applicationDidFinishLaunching(
+                Notification(name: NSApplication.didFinishLaunchingNotification))
+            delegate.stopWatching()
+            delegate.window?.orderOut(nil)
+            return next
+        }
+        let first = folder.appendingPathComponent("first.kdbx")
+        let second = folder.appendingPathComponent("second.kdbx")
+        XCTAssertNil(start().file)
+
+        // A new database counts once it has a file.
+        model.create("First", password: "123")
+        XCTAssertNil(prefs.lastDatabase)
+        model.saveCopy(first)
+        await model.copyTask?.value
+        model.lock()
+        XCTAssertEqual(prefs.lastDatabase?.path, first.path)
+        try FileManager.default.copyItem(at: first, to: second)
+
+        // Choosing a file or a wrong password does not count, opening does.
+        model.selectFile(second)
+        model.password = "wrong"
+        model.unlock()
+        await model.openTask?.value
+        XCTAssertNil(model.info)
+        XCTAssertEqual(prefs.lastDatabase?.path, first.path)
+        model.password = "123"
+        model.unlock()
+        await model.openTask?.value
+        XCTAssertNotNil(model.info)
+        model.lock()
+
+        // Offered, still locked and without a password.
+        let next = start()
+        XCTAssertEqual(next.file?.path, second.path)
+        XCTAssertNil(next.info)
+        XCTAssertFalse(next.opening)
+        XCTAssertTrue(next.password.isEmpty)
+
+        // A missing file is not offered, but comes back with its disk.
+        let away = folder.appendingPathComponent("away.kdbx")
+        try FileManager.default.moveItem(at: second, to: away)
+        XCTAssertNil(start().file)
+        try FileManager.default.moveItem(at: away, to: second)
+        XCTAssertEqual(start().file?.path, second.path)
+
+        let forgotten = await model.forgetSavedData(reset: false)
+        XCTAssertTrue(forgotten)
+        XCTAssertNil(start().file)
+    }
+
     func testMenusAndMarkedText() async throws {
         let previous = NSApp.mainMenu
         let windows = NSApp.windowsMenu

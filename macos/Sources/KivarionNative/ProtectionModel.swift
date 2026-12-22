@@ -346,6 +346,7 @@ extension VaultModel {
     /// removes the password for Touch ID.
     func opened(_ vault: URL, password: String?, keyFile: URL?, viaTouchID: Bool) {
         preferences.setKeyFile(keyFile, for: vault)
+        preferences.lastDatabase = vault
         sessionStarted()
         if viaTouchID { return }
         if touchIDEnabled, let password, !password.isEmpty {

@@ -162,7 +162,7 @@ struct SettingsView: View {
             return
         }
         let detail =
-            "Remove saved Touch ID passwords, key file links and collapsed groups for every database. Databases, key files, backups and recovery notices will stay in place."
+            "Remove saved Touch ID passwords, key file links, collapsed groups and the last opened file for every database. Databases, key files, backups and recovery notices will stay in place."
         guard
             model.ask(
                 reset ? "Reset all settings?" : "Forget all databases?",

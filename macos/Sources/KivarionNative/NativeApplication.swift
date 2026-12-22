@@ -31,6 +31,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
         model.preview.clearStale()
         NSApp.appearance = model.preferences.theme.appearance
         NSApp.mainMenu = makeMenu()
+        model.selectLastFile()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1140, height: 730),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],

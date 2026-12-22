@@ -178,11 +178,25 @@ final class Preferences {
         }
     }
 
-    /// Removes Touch ID flags and key file bindings for every database.
+    /// The database opened last, offered again at the next start.
+    var lastDatabase: URL? {
+        get { defaults.string(forKey: "lastDatabase").map { URL(fileURLWithPath: $0) } }
+        set {
+            if let newValue {
+                defaults.set(Self.account(newValue), forKey: "lastDatabase")
+            } else {
+                defaults.removeObject(forKey: "lastDatabase")
+            }
+        }
+    }
+
+    /// Removes Touch ID flags, key file bindings and everything else kept
+    /// about particular databases.
     @discardableResult
     func forgetDatabases() -> Int {
         let keys = defaults.dictionaryRepresentation().keys.filter {
-            $0.hasPrefix("collapsed:") || $0.hasPrefix("convert:") || $0.hasPrefix("touchID:") || $0.hasPrefix("keyFile:")
+            $0 == "lastDatabase" || $0.hasPrefix("collapsed:") || $0.hasPrefix("convert:")
+                || $0.hasPrefix("touchID:") || $0.hasPrefix("keyFile:")
         }
         keys.forEach(defaults.removeObject(forKey:))
         return keys.count
