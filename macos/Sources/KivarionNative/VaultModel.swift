@@ -598,6 +598,8 @@ extension VaultModel {
                     return
                 }
                 self.session = next
+                // Results still on the way from the old session are dropped.
+                self.iconLoads = Set(self.iconImages.keys)
                 self.info = newInfo
                 self.groups = tree
                 self.file = url

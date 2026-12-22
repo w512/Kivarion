@@ -75,6 +75,34 @@ final class EntryFeatureTests: XCTestCase {
         await model.detailTask?.value
     }
 
+    func testIconsLoadAfterAnotherOpening() async throws {
+        let model = VaultModel()
+        let url = try await makeVault(model)
+        model.beginEntry()
+        model.draft?.fields["Title"] = "Icon"
+        model.resolveDraft(.save)
+        await settle(model)
+        model.setIconImage(from: try file("icon.png", Self.png))
+        await settle(model)
+        let icon = try XCTUnwrap(model.rows.compactMap(\.customIcon).first)
+        try await until("icon saved") { model.status?.state == .saved }
+        model.lock()
+
+        // A view of the locked session asks while the file is still opening.
+        model.selectFile(url)
+        model.password = "123"
+        model.unlock()
+        XCTAssertTrue(model.opening)
+        XCTAssertNil(model.iconImage(icon))
+        await model.openTask?.value
+        await settle(model)
+        XCTAssertNotNil(model.info)
+        try await until("icon loaded") { model.iconImage(icon) != nil }
+        // The missing icon sign is a template symbol.
+        XCTAssertEqual(model.iconImage(icon)?.isTemplate, false)
+        model.lock()
+    }
+
     private func makeVault(_ model: VaultModel) async throws -> URL {
         let url = folder.appendingPathComponent("features.kdbx")
         model.create("Features", password: "123")

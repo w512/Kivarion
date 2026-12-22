@@ -73,6 +73,7 @@ pub struct GroupRow {
     pub count: u64,
     pub recycle_bin: bool,
     pub trash_enabled: bool,
+    pub custom_icon: Option<String>,
 }
 #[derive(uniffi::Record)]
 pub struct EntryRow {
@@ -438,6 +439,7 @@ impl VaultSession {
                 count: g.count,
                 recycle_bin: g.recycle_bin,
                 trash_enabled: g.trash_enabled,
+                custom_icon: g.custom_icon,
             })
             .collect())
     }

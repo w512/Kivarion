@@ -94,6 +94,7 @@ struct GroupOutline: NSViewRepresentable {
         view.target = context.coordinator
         view.action = #selector(Coordinator.clicked(_:))
         context.coordinator.counts = counts
+        context.coordinator.icons = model.iconImages.count
         context.coordinator.syncing = true
         view.reloadData()
         view.expandItem(nil, expandChildren: true)
@@ -104,8 +105,11 @@ struct GroupOutline: NSViewRepresentable {
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSOutlineView else { return }
-        if context.coordinator.counts != counts {
+        if context.coordinator.counts != counts
+            || (context.coordinator.icons != model.iconImages.count && context.coordinator.customIcons)
+        {
             context.coordinator.counts = counts
+            context.coordinator.icons = model.iconImages.count
             context.coordinator.syncing = true
             view.reloadData()
             context.coordinator.syncing = false
@@ -120,6 +124,9 @@ struct GroupOutline: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         let model: VaultModel
         var counts = true
+        /// Images loaded when the tree was last drawn.
+        var icons = 0
+        var customIcons: Bool { nodes.values.contains { $0.group?.customIcon != nil } }
         var roots = [Node(nil)]
         var nodes: [String: Node] = [:]
         let file: URL?
@@ -195,7 +202,7 @@ struct GroupOutline: NSViewRepresentable {
             let icon = group == nil ? "square.grid.2x2" : (group?.recycleBin == true ? "trash" : "folder")
             cell.render(
                 group?.name ?? "All Entries", counts ? group.map { String($0.count) } ?? "" : "", icon,
-                color: .controlAccentColor, entry: false)
+                color: .controlAccentColor, entry: false, image: group?.customIcon.flatMap(model.iconImage))
             return cell
         }
         @objc func clicked(_ view: NSOutlineView) {

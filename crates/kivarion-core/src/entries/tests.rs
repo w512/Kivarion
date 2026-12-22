@@ -827,3 +827,21 @@ fn rows_carry_the_dates_the_list_is_sorted_by() {
     }
     assert_eq!(s.get_entry(&id).unwrap().row.created_ms, ms(1));
 }
+
+#[test]
+fn a_group_reports_its_custom_icon() {
+    let (s, root) = create();
+    assert_eq!(s.list_groups().unwrap()[0].custom_icon, None);
+    let icon = s
+        .change(|db| {
+            let id = GroupId::from_uuid(uuid(&root)?);
+            let mut group = db.group_mut(id).ok_or(Error::NotFound)?;
+            let icon = group.set_icon_custom_new(PNG.to_vec()).id();
+            Ok((icon.uuid().to_string(), true))
+        })
+        .unwrap();
+    let (opened, _dir) = reopen(&s);
+    let group = &opened.list_groups().unwrap()[0];
+    assert_eq!(group.custom_icon.as_deref(), Some(icon.as_str()));
+    assert_eq!(opened.custom_icon_data(&icon).unwrap(), PNG);
+}

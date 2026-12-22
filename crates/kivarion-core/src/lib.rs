@@ -120,6 +120,7 @@ pub struct Group {
     pub count: u64,
     pub recycle_bin: bool,
     pub trash_enabled: bool,
+    pub custom_icon: Option<String>,
 }
 pub struct Row {
     pub id: String,
@@ -320,6 +321,7 @@ impl Session {
                     name: group.name.clone(),
                     count: group.entry_ids().count() as u64,
                     trash_enabled: editing::bin(db).is_some(),
+                    custom_icon: group.custom_icon().map(|i| i.id().uuid().to_string()),
                     recycle_bin: editing::bin(db) == Some(group.id()),
                 });
             }

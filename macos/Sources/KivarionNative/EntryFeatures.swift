@@ -359,10 +359,22 @@ extension VaultModel {
     /// A custom icon from this session, loaded on first use.
     func iconImage(_ id: String) -> NSImage? {
         if let image = iconImages[id] { return image }
-        guard let reader = session, !iconLoads.contains(id) else { return nil }
+        // While a file opens, a view of the previous session may still ask.
+        guard info != nil, let reader = session, !iconLoads.contains(id) else { return nil }
         iconLoads.insert(id)
         Task { [weak self] in
-            let data = try? await Task.detached { try reader.customIcon(iconId: id) }.value
+            var data: Data?
+            do {
+                data = try await Task.detached { try reader.customIcon(iconId: id) }.value
+            } catch {
+                guard let self, self.session === reader else { return }
+                // Only a missing icon is final. Another failure is not kept,
+                // so the next drawing asks again.
+                guard (error as? VaultError) == .NotFound else {
+                    self.iconLoads.remove(id)
+                    return
+                }
+            }
             guard let self, self.session === reader else { return }
             self.iconImages[id] = data.flatMap(NSImage.init(data:)) ?? NSImage(systemSymbolName: "questionmark.square", accessibilityDescription: nil)
         }
