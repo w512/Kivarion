@@ -12,6 +12,27 @@ import SwiftUI
 }
 
 private final class ListTable: NSTableView {
+    /// The mouse button is down. The new selection is reported only once it
+    /// is up, and an update before that would put the old one back.
+    private(set) var pressed = false
+    var released: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        pressed = true
+        super.mouseDown(with: event)
+        pressed = false
+        released?()
+    }
+
+    /// Esc clears the selection, as a click below the rows does.
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 53, modifiers.isEmpty, selectedRow >= 0 {
+            deselectAll(nil)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
     override func layout() {
         fitColumn(self)
         super.layout()
@@ -252,6 +273,9 @@ struct EntriesTable: NSViewRepresentable {
         table.allowsEmptySelection = true
         table.style = .inset
         table.rowHeight = 51
+        table.released = { [weak table, weak coordinator = context.coordinator] in
+            if let table { coordinator?.update(table) }
+        }
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         return scroll
@@ -267,6 +291,7 @@ struct EntriesTable: NSViewRepresentable {
         var syncing = false
         init(_ model: VaultModel) { self.model = model }
         func update(_ table: NSTableView) {
+            if (table as? ListTable)?.pressed == true { return }
             syncing = true
             defer { syncing = false }
             if rows != model.rows || icons != model.iconImages.count {
@@ -305,10 +330,15 @@ struct EntriesTable: NSViewRepresentable {
             return cell
         }
         func tableViewSelectionDidChange(_ notification: Notification) {
-            guard !syncing, let table = notification.object as? NSTableView,
-                rows.indices.contains(table.selectedRow), rows == model.rows
-            else { return }
-            model.selectEntry(rows[table.selectedRow].id)
+            guard !syncing, let table = notification.object as? NSTableView, rows == model.rows else { return }
+            if rows.indices.contains(table.selectedRow) {
+                model.selectEntry(rows[table.selectedRow].id)
+            } else if model.entryID != nil {
+                model.selectEntry(nil)
+                // Refused, by an unsaved draft for one: show the entry again.
+                // After a click, `released` does it.
+                if model.entryID != nil { update(table) }
+            }
         }
     }
 }

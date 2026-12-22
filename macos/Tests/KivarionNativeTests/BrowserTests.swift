@@ -216,6 +216,75 @@ final class BrowserTests: XCTestCase {
         }
     }
 
+    /// The first click in an inactive window only activates it, and tests may
+    /// run behind other apps.
+    private final class ActiveWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    func testClicksClearTheSelection() async throws {
+        _ = NSApplication.shared
+        let model = VaultModel()
+        model.create("Clicks", password: "123")
+        let root = try XCTUnwrap(model.groups.first?.id)
+        for title in ["One", "Two"] {
+            _ = try model.session?.saveEntry(id: nil, parent: root, fields: ["Title": title])
+        }
+        model.changed(group: root)
+        await waitForList(model)
+        let window = ActiveWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1140, height: 700), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: NativeRoot(model: model))
+        window.contentView = host
+        window.orderFront(nil)
+        try await settle(window)
+        let table = try XCTUnwrap(
+            descendants(host).compactMap { $0 as? NSTableView }.first { !($0 is NSOutlineView) })
+        func click(_ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws {
+            let place = table.convert(point, to: nil)
+            let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map {
+                try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: $0, location: place, modifierFlags: flags,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            // The table waits for the release while it handles the press.
+            NSApp.postEvent(events[1], atStart: true)
+            table.mouseDown(with: events[0])
+        }
+        let row = NSPoint(x: 100, y: table.rect(ofRow: 1).midY)
+        let below = NSPoint(x: 100, y: table.rect(ofRow: 1).maxY + 60)
+        XCTAssertTrue(table.bounds.contains(below))
+        XCTAssertNil(model.entryID)
+        for (point, flags) in [(below, NSEvent.ModifierFlags()), (row, .command)] {
+            try click(row)
+            XCTAssertEqual(model.entryID, model.rows[1].id)
+            await model.detailTask?.value
+            try click(point, flags)
+            XCTAssertNil(model.entryID)
+            XCTAssertNil(model.detail)
+        }
+
+        // An unsaved draft that is kept keeps its entry selected.
+        try click(row)
+        await model.detailTask?.value
+        model.beginEntry(model.detail)
+        model.draft?.fields["Title"] = "Unsaved"
+        model.draftDecision = { .keep }
+        table.deselectAll(nil)
+        XCTAssertEqual(model.entryID, model.rows[1].id)
+        XCTAssertEqual(table.selectedRow, 1)
+        model.draftDecision = { .discard }
+        table.deselectAll(nil)
+        XCTAssertNil(model.draft)
+        XCTAssertNil(model.entryID)
+        model.lock()
+    }
+
     func testKeyFileAndReveal() async throws {
         let model = VaultModel()
         let key = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -227,6 +296,9 @@ final class BrowserTests: XCTestCase {
         model.unlock()
         await model.openTask?.value
         await waitForList(model)
+        XCTAssertNil(model.detail)
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         XCTAssertNotNil(model.detail)
         XCTAssertNil(model.keyFile)
         XCTAssertTrue(model.detail?.fields.first(where: { $0.name == "PIN" })?.value == nil)
@@ -242,7 +314,7 @@ final class BrowserTests: XCTestCase {
             model.unlock()
             await model.openTask?.value
             await waitForList(model)
-            XCTAssertNotNil(model.detail)
+            XCTAssertFalse(model.rows.isEmpty)
             XCTAssertNil(model.keyFile)
             model.lock()
         }
@@ -252,6 +324,8 @@ final class BrowserTests: XCTestCase {
         let model = try await open("SwiftLarge")
         XCTAssertEqual(model.rows.count, 5000)
         let first = try XCTUnwrap(model.rows.first)
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         model.toggle("Password")
         await model.revealTask?.value
         XCTAssertNotNil(model.revealed)
@@ -267,6 +341,8 @@ final class BrowserTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(145))
         XCTAssertEqual(model.rows.count, 1)
         XCTAssertEqual(model.rows.first?.title, "Test 4999")
+        // A search opens its first result; a group does not.
+        XCTAssertEqual(model.entryID, model.rows.first?.id)
         model.search("synthetic-4999")
         await waitForList(model)
         XCTAssertTrue(model.rows.isEmpty)
@@ -275,6 +351,9 @@ final class BrowserTests: XCTestCase {
         await waitForList(model)
         XCTAssertTrue(model.query.isEmpty)
         XCTAssertEqual(model.rows.count, 5000)
+        XCTAssertNil(model.entryID)
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         model.toggle("Password")
         let pending = model.revealTask
         model.lock()
@@ -320,6 +399,8 @@ final class BrowserTests: XCTestCase {
         model.unlock()
         await model.openTask?.value
         await waitForList(model)
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         model.toggle("Password")
         await model.revealTask?.value
         XCTAssertNotNil(model.revealed)
@@ -387,7 +468,12 @@ final class BrowserTests: XCTestCase {
             try await settle(window)
             XCTAssertEqual(tree.selectedRow, 0)
             let second = try XCTUnwrap(model.rows.dropFirst().first)
+            // Nothing is selected until the user picks a row.
+            XCTAssertNil(model.entryID)
+            XCTAssertEqual(table.selectedRow, -1)
             window.makeFirstResponder(table)
+            table.keyDown(with: event)
+            XCTAssertEqual(model.entryID, model.rows.first?.id)
             table.keyDown(with: event)
             await model.detailTask?.value
             XCTAssertEqual(model.entryID, second.id)
@@ -400,6 +486,17 @@ final class BrowserTests: XCTestCase {
             try await settle(window)
             XCTAssertEqual(model.detail?.row.id, second.id)
             XCTAssertEqual(table.selectedRow, 1)
+
+            // Esc clears the selection.
+            let escape = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            table.keyDown(with: escape)
+            XCTAssertNil(model.entryID)
+            XCTAssertNil(model.detail)
+            XCTAssertEqual(table.selectedRow, -1)
             model.lock()
             try await settle(window)
             XCTAssertNil(model.info)

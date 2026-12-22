@@ -282,7 +282,9 @@ final class VaultModel: ObservableObject {
                 self.loading = false
                 let restored = preferred ?? (filter.isEmpty ? self.selectionBeforeSearch : nil)
                 if filter.isEmpty { self.selectionBeforeSearch = nil }
-                self.loadEntry(result.first(where: { $0.id == restored })?.id ?? result.first?.id)
+                // Only a search opens its first result by itself.
+                let first = filter.isEmpty ? nil : result.first?.id
+                self.loadEntry(result.first(where: { $0.id == restored })?.id ?? first)
             } catch {
                 guard let self, self.session === reader, !Task.isCancelled else { return }
                 self.loading = false

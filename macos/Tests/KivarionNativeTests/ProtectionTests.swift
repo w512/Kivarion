@@ -177,6 +177,8 @@ final class ProtectionTests: XCTestCase {
         // copy is never taken from a closed session.
         let model = makeModel()
         try await unlock(model, fixture("TestDatabase"))
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         let entry = try XCTUnwrap(model.detail)
         let user = try XCTUnwrap(entry.fields.first { $0.name == "UserName" }?.value)
         model.copyField("UserName")
@@ -373,6 +375,8 @@ final class ProtectionTests: XCTestCase {
 
         // Revealed field and open sheets.
         try await unlock(model, fixture("TestDatabase"))
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         model.toggle("Password")
         await model.revealTask?.value
         XCTAssertNotNil(model.revealed)
@@ -574,6 +578,8 @@ final class ProtectionTests: XCTestCase {
         let window = try XCTUnwrap(delegate.window)
         XCTAssertFalse(window.isRestorable)
         try await unlock(model, fixture("TestDatabase"))
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         model.toggle("Password")
         await model.revealTask?.value
         XCTAssertNotNil(model.revealed)

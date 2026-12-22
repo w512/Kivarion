@@ -156,7 +156,7 @@ extension VaultModel {
         do {
             groups = try session.listGroups()
             if let id = groupID, !groups.contains(where: { $0.id == id }) { groupID = nil }
-            changed(group: groupID ?? groups.first?.id ?? "")
+            changed(group: groupID ?? groups.first?.id ?? "", entry: entryID)
         } catch { report(error) }
     }
 

@@ -58,6 +58,8 @@ final class EntryOrderTests: XCTestCase {
         await model.listTask?.value
         await model.detailTask?.value
         XCTAssertEqual(model.rows.map(\.title).prefix(3), ["Prototype card", "Test 1", "Test 2"])
+        model.selectEntry(model.rows.first?.id)
+        await model.detailTask?.value
         let selected = try XCTUnwrap(model.entryID)
         model.toggle("Password")
         await model.revealTask?.value

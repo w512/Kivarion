@@ -190,6 +190,9 @@ final class EditingTests: XCTestCase {
         model.draftDecision = { .save }
         model.selectGroup(root)
         await settle(model)
+        XCTAssertNil(model.entryID)
+        model.selectEntry(model.rows.first?.id)
+        await settle(model)
         let entry = try XCTUnwrap(model.detail)
         XCTAssertEqual(entry.row.title, "Native example")
         XCTAssertEqual(entry.historyCount, 0)
