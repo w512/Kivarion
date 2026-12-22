@@ -463,6 +463,77 @@ final class EntryFeatureTests: XCTestCase {
         XCTAssertNil(model.info)
     }
 
+    func testALateIconAnswerEndsOnlyItsOwnWorkAndChangesNothingElse() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IconServer.self]
+        IconServer.responses = ["slow.example": (200, Self.png)]
+        IconServer.delay = 200_000
+        defer { IconServer.delay = 0 }
+        let model = makeModel()
+        model.favicons = FaviconLoader(session: URLSession(configuration: configuration))
+        _ = try await makeVault(model)
+        preferences.downloadSiteIcons = true
+        var ids: [String] = []
+        for title in ["First", "Second"] {
+            model.beginEntry()
+            model.draft?.fields = ["Title": title, "URL": "https://slow.example"]
+            XCTAssertTrue(model.resolveDraft(.save))
+            await settle(model)
+            ids.append(try XCTUnwrap(model.entryID))
+        }
+        func icons() throws -> [String?] {
+            try ids.map { try XCTUnwrap(model.session).getEntry(entryId: $0).row.customIcon }
+        }
+
+        // Nothing selected, then another entry selected, when it arrives;
+        // the same for a failure.
+        for (next, status) in [(nil, 200), (ids[0], 200), (ids[0], 404)] {
+            IconServer.responses["slow.example"] = (status, Self.png)
+            model.selectEntry(ids[1])
+            await settle(model)
+            model.downloadSiteIcon()
+            XCTAssertNotNil(model.working)
+            model.selectEntry(next)
+            await settle(model)
+            XCTAssertNil(model.working)
+            XCTAssertNil(model.error)
+            XCTAssertEqual(try icons(), [nil, nil])
+        }
+        IconServer.responses["slow.example"] = (200, Self.png)
+
+        // Turned off while it was under way.
+        model.selectEntry(ids[1])
+        await settle(model)
+        model.downloadSiteIcon()
+        preferences.downloadSiteIcons = false
+        await settle(model)
+        XCTAssertNil(model.working)
+        XCTAssertEqual(try icons(), [nil, nil])
+        preferences.downloadSiteIcons = true
+
+        // A newer operation keeps its display until it ends itself.
+        model.downloadSiteIcon()
+        let newer = model.beginWork("Newer")
+        await settle(model)
+        XCTAssertEqual(model.working, "Newer")
+        XCTAssertNotNil(try icons()[1])
+        model.endWork(newer)
+        XCTAssertNil(model.working)
+
+        // The first download is cancelled by the second.
+        model.selectEntry(ids[0])
+        await settle(model)
+        model.downloadSiteIcon()
+        let first = model.faviconTask
+        model.downloadSiteIcon()
+        await first?.value
+        XCTAssertNotNil(model.working)
+        await settle(model)
+        XCTAssertNil(model.working)
+        XCTAssertNotNil(try icons()[0])
+        model.lock()
+    }
+
     func testStalePreviewsAreRemovedAtLaunch() throws {
         let root = folder.appendingPathComponent("previews")
         let stale = root.appendingPathComponent("preview-999999-1")

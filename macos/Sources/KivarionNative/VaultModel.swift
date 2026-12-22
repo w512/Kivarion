@@ -88,7 +88,8 @@ final class VaultModel: ObservableObject {
     @Published var iconImages: [String: NSImage] = [:]
     var iconLoads: Set<String> = []
     /// A long attachment or icon operation, shown as progress.
-    @Published var working: String?
+    @Published private(set) var working: String?
+    private var operation = 0
     let preview: AttachmentPreview
     var favicons = FaviconLoader()
     var featureTask: Task<Void, Never>?
@@ -187,6 +188,19 @@ final class VaultModel: ObservableObject {
         }
     }
 
+    /// Shows `text` until this operation ends; pass the result to `endWork`.
+    func beginWork(_ text: String) -> Int {
+        operation += 1
+        working = text
+        return operation
+    }
+
+    /// Ends the display of one operation, or of any if nil. An operation
+    /// that a newer one replaced leaves the newer one's display alone.
+    func endWork(_ id: Int? = nil) {
+        if id == nil || id == operation { working = nil }
+    }
+
     static func message(_ error: Error) -> String {
         switch error as? VaultError {
         case .Exists: return "This file already exists. Choose a new name. Nothing was overwritten."
@@ -199,6 +213,7 @@ final class VaultModel: ObservableObject {
         case .Corrupt: return "The database appears damaged. Try a backup copy."
         case .Closed, .Cancelled: return "The database is locked."
         case .Unsaved: return "Some changes are not saved yet."
+        case .System: return "The system could not start background saving. Close some apps and try again."
         default: return "Could not read the selected item."
         }
     }

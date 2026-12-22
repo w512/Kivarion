@@ -54,6 +54,8 @@ pub enum Error {
     Verification,
     #[error("unsaved changes")]
     Unsaved,
+    #[error("system resources unavailable")]
+    System,
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -187,7 +189,8 @@ enum State {
 pub struct Session {
     shared: Arc<Shared>,
 }
-// The writer thread holds the same `Shared`; it exits once the state closes.
+// The writer thread holds the same `Shared`; it exits once the state closes,
+// or at once if the opened vault has no file to write back to.
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
@@ -252,12 +255,21 @@ impl Session {
                 _ => return Err(Error::Busy),
             }
         }
+        // Before anything is read or written: without its writer a session
+        // would accept changes that no one saves.
+        if autosave::spawn_writer(Arc::clone(&self.shared)).is_err() {
+            self.lock();
+            return Err(Error::System);
+        }
         // Never hold the session mutex across file I/O or the KDF.
         let result = load();
         let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
         if !matches!(*state, State::Opening) {
             return Err(Error::Cancelled);
         }
+        // The writer waits for the outcome, whichever it is; it runs once
+        // the lock is released.
+        self.shared.changed.notify_all();
         *state = State::Closed;
         let workspace = result?;
         let db = &workspace.db;
@@ -270,12 +282,7 @@ impl Session {
             groups: db.num_groups() as u64,
             entries: db.num_entries() as u64,
         };
-        let writer = workspace.disk.is_some();
         *state = State::Ready(Box::new(workspace));
-        drop(state);
-        if writer {
-            autosave::spawn_writer(Arc::clone(&self.shared));
-        }
         Ok(info)
     }
 

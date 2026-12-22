@@ -30,6 +30,8 @@ pub enum VaultError {
     ReadOnly,
     #[error("Unsaved")]
     Unsaved,
+    #[error("System")]
+    System,
 }
 impl From<core::Error> for VaultError {
     fn from(e: core::Error) -> Self {
@@ -47,6 +49,7 @@ impl From<core::Error> for VaultError {
             core::Error::Verification => Self::Verification,
             core::Error::NotFound => Self::NotFound,
             core::Error::Unsaved => Self::Unsaved,
+            core::Error::System => Self::System,
         }
     }
 }

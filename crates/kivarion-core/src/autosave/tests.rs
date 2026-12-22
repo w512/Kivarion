@@ -890,3 +890,100 @@ fn an_attachment_is_never_exported_over_the_vault_its_backups_or_a_key_file() {
     let source = storage::Target::new(&source.unwrap().unwrap()).unwrap();
     assert!(source.owns(&old));
 }
+
+#[test]
+fn a_session_without_its_writer_never_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let original = fs::read(&path).unwrap();
+    let source = open(&path, 300, None);
+    let refused = || {
+        let s = Session::default();
+        s.shared.tuning.no_threads.store(true, Ordering::Relaxed);
+        s
+    };
+    let copy = dir.path().join("copy.kdbx");
+    let opening = refused();
+    assert_eq!(
+        opening.open_vault(&path, Some(PASSWORD.into()), None).err(),
+        Some(Error::System)
+    );
+    // Closed, so a change is refused and a flush neither hangs nor lies.
+    assert!(opening.closed());
+    assert_eq!(
+        opening
+            .save_entry(None, root(&source), HashMap::new())
+            .err(),
+        Some(Error::Closed)
+    );
+    assert_eq!(opening.flush().err(), Some(Error::Closed));
+    // Refused before the copy was written: the same name works next time.
+    assert_eq!(
+        refused().copy_from(&source, &copy).err(),
+        Some(Error::System)
+    );
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let next = Session::default();
+    next.copy_from(&source, &copy).unwrap();
+    add(&next, "Saved");
+    assert_eq!(next.flush().unwrap().state, SaveState::Saved);
+}
+
+#[test]
+fn the_writer_ends_with_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    // The thread holds the shared state for as long as it runs.
+    let ended = |s: &Session| {
+        let deadline = Instant::now() + WAIT;
+        while Arc::strong_count(&s.shared) > 1 {
+            assert!(Instant::now() < deadline, "the writer is still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let failed = Session::default();
+    assert_eq!(
+        failed.open_vault(&path, Some("wrong".into()), None).err(),
+        Some(Error::Credentials)
+    );
+    ended(&failed);
+    let memory = Session::default();
+    memory.create("No file".into(), "123".into()).unwrap();
+    ended(&memory);
+    let s = open(&path, 300, None);
+    assert_eq!(Arc::strong_count(&s.shared), 2);
+    s.lock();
+    ended(&s);
+}
+
+#[test]
+fn a_panic_during_a_write_is_a_failure_that_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = vault(dir.path(), "vault.kdbx");
+    let original = fs::read(&path).unwrap();
+    let broken = Arc::new(AtomicBool::new(true));
+    let probe: storage::Probe = {
+        let broken = Arc::clone(&broken);
+        Arc::new(move |stage, _| {
+            assert!(
+                stage != Stage::Replace || !broken.load(Ordering::SeqCst),
+                "injected"
+            );
+            Ok(())
+        })
+    };
+    let s = open(&path, 0, Some(probe));
+    add(&s, "Kept");
+    let status = s.flush().unwrap();
+    assert_eq!(status.state, SaveState::Failed);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!backup_path(&path, 0).exists());
+    broken.store(false, Ordering::SeqCst);
+    s.retry().unwrap();
+    assert_eq!(s.flush().unwrap().state, SaveState::Saved);
+    assert_eq!(
+        titles_on_disk(&path, PASSWORD).unwrap(),
+        ["Kept", "Original"]
+    );
+}

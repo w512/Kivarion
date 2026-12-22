@@ -108,6 +108,9 @@ pub(super) struct Tuning {
     delay_ms: AtomicU64,
     backups: AtomicU32,
     probe: Mutex<Option<storage::Probe>>,
+    /// Stands for a system that refuses new threads.
+    #[cfg(test)]
+    no_threads: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Tuning {
@@ -116,6 +119,8 @@ impl Default for Tuning {
             delay_ms: AtomicU64::new(300),
             backups: AtomicU32::new(3),
             probe: Mutex::new(None),
+            #[cfg(test)]
+            no_threads: Default::default(),
         }
     }
 }
@@ -273,10 +278,16 @@ impl Workspace {
     }
 }
 
-pub(super) fn spawn_writer(shared: Arc<Shared>) {
-    let _ = std::thread::Builder::new()
+/// Started while the session opens; waits for the vault.
+pub(super) fn spawn_writer(shared: Arc<Shared>) -> std::io::Result<()> {
+    #[cfg(test)]
+    if shared.tuning.no_threads.load(Ordering::Relaxed) {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new()
         .name("kivarion-save".into())
-        .spawn(move || writer(&shared));
+        .spawn(move || writer(&shared))
+        .map(|_| ())
 }
 
 fn writer(shared: &Shared) {
@@ -286,8 +297,16 @@ fn writer(shared: &Shared) {
                 return;
             };
             loop {
-                let State::Ready(w) = &mut *state else {
-                    return;
+                let w = match &mut *state {
+                    State::Ready(w) if w.disk.is_some() => w,
+                    State::Opening => {
+                        let Ok(next) = shared.changed.wait(state) else {
+                            return;
+                        };
+                        state = next;
+                        continue;
+                    }
+                    _ => return,
                 };
                 let now = Instant::now();
                 if let Some(job) = w.next_job(now) {
@@ -308,7 +327,11 @@ fn writer(shared: &Shared) {
             }
         };
         // Serialization, the KDF and all file I/O run without the lock.
-        let result = job.run(&shared.tuning);
+        // A panic must not end the thread: the write would stay "in progress"
+        // and every flush would wait for it forever.
+        let run = std::panic::AssertUnwindSafe(|| job.run(&shared.tuning));
+        let result = std::panic::catch_unwind(run)
+            .unwrap_or_else(|_| Err((Problem::Access, Some("Internal error".into()))));
         let Ok(mut state) = shared.state.lock() else {
             return;
         };

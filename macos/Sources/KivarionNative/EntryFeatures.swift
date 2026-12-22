@@ -243,18 +243,18 @@ extension VaultModel {
             else { return }
         }
         let id = item.row.id
-        working = "Adding attachment…"
+        let work = beginWork("Adding attachment…")
         featureTask = Task { [weak self] in
             do {
                 _ = try await Task.detached(priority: .userInitiated) {
                     try reader.addAttachment(entryId: id, name: url.lastPathComponent, path: url.path)
                 }.value
+                self?.endWork(work)
                 guard let self, self.session === reader else { return }
-                self.working = nil
                 self.changed(group: item.row.groupId, entry: id)
             } catch {
+                self?.endWork(work)
                 guard let self, self.session === reader else { return }
-                self.working = nil
                 self.report(error, [.Invalid: "This file name cannot be used for an attachment."])
             }
         }
@@ -414,19 +414,23 @@ extension VaultModel {
             let host = verifiedLink(item.url)?.host?.lowercased()
         else { return }
         faviconTask?.cancel()
-        working = "Downloading icon…"
+        let work = beginWork("Downloading icon…")
         let loader = favicons
         faviconTask = Task { [weak self] in
             do {
                 let data = try await loader.fetch(domain: host)
-                guard let self, !Task.isCancelled, self.session === reader, self.entryID == item.row.id,
-                    !self.covered
+                self?.endWork(work)
+                // The answer is for this entry with this address, and only
+                // while icons may be downloaded.
+                guard let self, !Task.isCancelled, self.session === reader, !self.covered,
+                    self.preferences.downloadSiteIcons, let now = self.detail, self.entryID == item.row.id,
+                    now.row.id == item.row.id, verifiedLink(now.url)?.host?.lowercased() == host
                 else { return }
-                self.working = nil
                 self.setIcon(.image(data: data, name: host))
             } catch {
-                guard let self, !Task.isCancelled, self.session === reader else { return }
-                self.working = nil
+                self?.endWork(work)
+                guard let self, !Task.isCancelled, self.session === reader, self.entryID == item.row.id
+                else { return }
                 self.error = "Could not download an icon for this site."
             }
         }
@@ -443,6 +447,6 @@ extension VaultModel {
         showHistory = false
         showIconPicker = false
         showGenerator = false
-        working = nil
+        endWork()
     }
 }

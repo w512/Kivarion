@@ -2,7 +2,7 @@
 
 A native KeePass password manager for macOS 13 and later. The SwiftUI and AppKit client uses a Rust workspace through UniFFI. It supports KDBX 4.1 autosave, backup rotation, history, attachments, Quick Look and Touch ID.
 
-**Development preview. Use disposable databases only.** The [pre-release audit](docs/Audit.md) describes known data loss risks. The last cross-platform Tauri client is available from the Git tag `last-tauri` and branch `legacy/tauri`.
+**Development preview. Use disposable databases only.** The [pre-release audit](docs/Audit.md) describes the data loss bugs fixed so far and the remaining limits. The last cross-platform Tauri client is available from the Git tag `last-tauri` and branch `legacy/tauri`.
 
 [Roadmap](docs/KivarionNativePlan.md) · [Feature matrix](docs/FeatureMatrix.md)
 
