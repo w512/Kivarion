@@ -285,6 +285,56 @@ final class BrowserTests: XCTestCase {
         model.lock()
     }
 
+    func testOnlyANewDatabaseHasASaveButton() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = VaultModel()
+        model.create("New", password: "123")
+        await waitForList(model)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1140, height: 500), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: NativeRoot(model: model))
+        window.contentView = host
+        window.orderFront(nil)
+        // SwiftUI draws the titles itself, so the buttons are counted.
+        func toolbarButtons() async throws -> Int {
+            try await settle(window)
+            return descendants(host).filter {
+                guard $0 is NSButton else { return false }
+                let frame = $0.convert($0.bounds, to: host)
+                return (host.isFlipped ? frame.midY : host.bounds.height - frame.midY) < 54
+            }.count
+        }
+        // Save… and Lock.
+        let new = try await toolbarButtons()
+        XCTAssertEqual(new, 2)
+        if let folder = ProcessInfo.processInfo.environment["NATIVE_TEST_SECRETS"] {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: folder + "/save-button.png"))
+        }
+        model.saveCopy(folder.appendingPathComponent("new.kdbx"))
+        await model.copyTask?.value
+        let saved = try await toolbarButtons()
+        XCTAssertEqual(saved, 1)
+        model.lock()
+        // KDBX 4.0 offers its copy when the first change starts.
+        model.selectFile(fixture("TestDatabase"))
+        model.password = "123"
+        model.unlock()
+        await model.openTask?.value
+        let old = try await toolbarButtons()
+        XCTAssertEqual(model.info?.canConvert, true)
+        XCTAssertEqual(old, 1)
+        model.lock()
+    }
+
     func testKeyFileAndReveal() async throws {
         let model = VaultModel()
         let key = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

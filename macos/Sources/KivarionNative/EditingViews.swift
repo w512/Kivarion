@@ -10,7 +10,7 @@ struct NewVaultView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("New KDBX 4.1 database").font(.title2.bold())
-            Text("Your database stays in memory until you save a copy.").foregroundStyle(.secondary)
+            Text("Your database stays in memory until you save it to a file.").foregroundStyle(.secondary)
             Form {
                 TextField("Name", text: $name)
                 LabeledContent("Master password") {

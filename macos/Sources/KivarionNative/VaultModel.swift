@@ -550,7 +550,7 @@ extension VaultModel {
         prompt.informativeText =
             status?.autosave == true
             ? "Saved changes are written to the file automatically."
-            : "Save updates the database in memory. Use Save Copy to write a new file."
+            : "Save updates the database in memory. Then choose Save… in the toolbar to write it to a file."
         for title in ["Save", "Discard", "Keep Editing"] { prompt.addButton(withTitle: title) }
         prompt.buttons.last?.keyEquivalent = "\u{1b}"
         switch prompt.runModal() {
@@ -609,14 +609,18 @@ extension VaultModel {
     func chooseCopy(after: (() -> Void)? = nil) {
         guard info?.canCopy == true, resolveDraft() else { return }
         let panel = NSSavePanel()
-        panel.title = "Save a new KDBX 4.1 copy"
+        panel.title = file == nil ? "Save Database" : "Save a new KDBX 4.1 copy"
         panel.message =
-            "Choose an unused file name. The original stays unchanged. Older clients may not open KDBX 4.1."
+            file == nil
+            ? "Choose an unused file name. Later changes are saved to this file automatically."
+            : "Choose an unused file name. The original stays unchanged. Older clients may not open KDBX 4.1."
         panel.nameFieldStringValue =
             file.map { $0.deletingPathExtension().lastPathComponent + " copy.kdbx" } ?? (newName + ".kdbx")
         panel.directoryURL = file?.deletingLastPathComponent()
         if let type = UTType(filenameExtension: "kdbx") { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // A new database has no original to tell the copy from.
+        if file == nil { return saveCopy(url, after: after) }
         let prompt = NSAlert()
         prompt.messageText = "Create and open a KDBX 4.1 copy?"
         prompt.informativeText =

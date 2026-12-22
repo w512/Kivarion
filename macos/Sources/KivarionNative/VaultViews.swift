@@ -164,8 +164,11 @@ private struct BrowserView: View {
                         Text("⌘F").font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(7).frame(width: 255).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
-                if info.canCopy {
-                    Button(info.readOnly ? "Create 4.1 Copy…" : "Save Copy…") { model.chooseCopy() }
+                // Everything else saves itself; copies are in the File menu.
+                if model.file == nil {
+                    Button("Save…") { model.chooseCopy() }.buttonStyle(.borderedProminent)
+                        .disabled(model.saving || model.busy != nil)
+                        .help("This database exists only in memory until you save it")
                 }
                 Button {
                     model.requestLock()

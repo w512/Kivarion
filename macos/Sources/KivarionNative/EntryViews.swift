@@ -480,7 +480,7 @@ struct EditorView: View {
                         Text(
                             model.status?.autosave == true
                                 ? "Saved entries are written to the file automatically."
-                                : "Save applies this entry in memory. Use Save Copy to keep changes on disk.")
+                                : "Save applies this entry in memory. Then choose Save… in the toolbar to write the database to a file.")
                             .font(.callout).foregroundStyle(.secondary)
                     }.padding(20)
                 }
