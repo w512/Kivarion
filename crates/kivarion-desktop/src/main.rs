@@ -18,13 +18,20 @@ const APP_ID: &str = "us.blokhin.kivarion";
 actions!(kivarion, [OpenFile, Lock, Find, Quit]);
 
 fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-o", OpenFile, None),
-        KeyBinding::new("secondary-l", Lock, None),
-        KeyBinding::new("secondary-f", Find, None),
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-w", Quit, None),
-    ]);
+    // Cmd on macOS, Ctrl elsewhere.
+    let keys: [(&str, Box<dyn Action>); 5] = [
+        ("secondary-o", Box::new(OpenFile)),
+        ("secondary-l", Box::new(Lock)),
+        ("secondary-f", Box::new(Find)),
+        ("secondary-q", Box::new(Quit)),
+        ("secondary-w", Box::new(Quit)),
+    ];
+    let bindings: Vec<_> = keys
+        .into_iter()
+        .map(|(key, action)| KeyBinding::load(key, action, None, false, None, cx))
+        .collect::<Result<_, _>>()
+        .expect("Invalid shortcut");
+    cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
@@ -56,7 +63,7 @@ fn main() {
         .nth(1)
         .and_then(|path| std::path::absolute(PathBuf::from(path)).ok());
     gpui_platform::application()
-        .with_assets(gpui_component_assets::Assets)
+        .with_assets(gpui_kit_assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_component::init(cx);
@@ -66,7 +73,7 @@ fn main() {
                 focus: !cfg!(feature = "smoke"),
                 titlebar: Some(TitleBar::title_bar_options()),
                 app_id: Some(APP_ID.into()),
-                window_bounds: Some(WindowBounds::centered(size(px(1080.), px(700.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1080.), px(700.)), cx)),
                 window_min_size: Some(size(px(760.), px(460.))),
                 ..Default::default()
             };
@@ -77,11 +84,13 @@ fn main() {
                 smoke::start(&desk, w, cx);
                 cx.new(|cx| Root::new(desk, w, cx))
             });
-            if let Err(error) = opened {
-                eprintln!("Cannot open a window · {error}");
-                cx.quit();
-                return;
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = opened.await {
+                    eprintln!("Cannot open a window · {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             if !cfg!(feature = "smoke") {
                 cx.activate(true);
             }

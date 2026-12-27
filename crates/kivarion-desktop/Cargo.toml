@@ -10,12 +10,11 @@ smoke = []
 
 [dependencies]
 kivarion-core.workspace = true
-# The same revisions as Texodus, so both apps are updated together.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "1d217ee39d381ac101b7cf49d3d22451ac1093fe" }
-gpui-platform = { git = "https://github.com/zed-industries/zed", package = "gpui_platform", rev = "1d217ee39d381ac101b7cf49d3d22451ac1093fe", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-component = { git = "https://github.com/longbridge/gpui-component.git", rev = "063e55bbc4fb13907a988111e3581595cbcaefde" }
-gpui-component-assets = { git = "https://github.com/longbridge/gpui-component.git", rev = "063e55bbc4fb13907a988111e3581595cbcaefde" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui-component = "=1.1.0"
+gpui-kit-assets = "=1.1.0"
 
 [dev-dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "1d217ee39d381ac101b7cf49d3d22451ac1093fe", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 tempfile = "3"

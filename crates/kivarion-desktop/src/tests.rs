@@ -1,5 +1,5 @@
 //! The window without a screen, on copies of the public fixtures.
-use crate::{Find, Lock, bind, desk::Desk};
+use crate::{Lock, bind, desk::Desk};
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use std::{path::PathBuf, time::Duration};
@@ -56,7 +56,11 @@ impl Bench {
     }
 
     fn search(&self, text: &str, cx: &mut VisualTestContext) {
-        cx.dispatch_action(Find);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        });
         cx.run_until_parked();
         cx.simulate_input(text);
         // The delay starts once the task has run up to it.

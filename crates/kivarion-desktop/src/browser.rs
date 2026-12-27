@@ -404,7 +404,7 @@ impl Desk {
                             b.focus.focus(w, cx);
                             // As in the list of the Swift client.
                             let off =
-                                event.modifiers().secondary() && b.entry.as_ref() == Some(&id);
+                                event.modifiers().secondary(cx) && b.entry.as_ref() == Some(&id);
                             b.show((!off).then(|| id.clone()));
                             cx.notify();
                         }

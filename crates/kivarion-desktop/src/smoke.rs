@@ -79,7 +79,7 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             };
             _ = desk.update_in(cx, |d, w, cx| d.entry_key(&event, w, cx));
             let started = Instant::now();
-            _ = cx.update(|w, cx| w.draw(cx).clear());
+            _ = cx.update(|w, cx| w.draw(cx).clear(cx));
             work.push(started.elapsed());
             frame(cx).await;
         }
