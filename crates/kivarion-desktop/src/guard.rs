@@ -14,13 +14,19 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
 };
-use std::time::{Duration, Instant, SystemTime};
+use kivarion_core::{SaveStatus, Session};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant, SystemTime},
+};
 
 /// How long the lock waits for the queue.
 const WAIT: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(5);
 const SYSTEM: &str =
     "The database was locked when the computer went to sleep or its screen was locked.";
+const QUIT: &str = "Kivarion was closed before the last changes were saved.";
 const IDLE: &str = "The database was locked after a period of inactivity.";
 
 /// The last input. One clock may stand still while the computer sleeps, the
@@ -41,6 +47,59 @@ impl Activity {
     pub fn ago(time: Duration) -> Self {
         Self(Instant::now(), SystemTime::now() - time)
     }
+}
+
+/// What went wrong, if known, and the copy, unless that failed too.
+type Lost = (Option<String>, Option<PathBuf>);
+
+/// A database on its way out of the window.
+pub struct Locking {
+    session: Arc<Session>,
+    lost: Mutex<Option<Lost>>,
+}
+
+impl Locking {
+    fn lost(&self) -> MutexGuard<'_, Option<Lost>> {
+        self.lost.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The end of the app may come while the lock is still at work. Whoever is
+    /// second waits here and finds the session closed.
+    fn finish(&self, name: &str, folder: Option<PathBuf>) {
+        let mut lost = self.lost();
+        if !self.session.closed() {
+            *lost = rescue(&self.session, name, folder);
+            self.session.lock();
+        }
+    }
+}
+
+/// Waits for the queue. What it cannot write goes to an encrypted copy.
+fn rescue(session: &Session, name: &str, folder: Option<PathBuf>) -> Option<Lost> {
+    let written = |s: &SaveStatus| s.revision <= s.saved && s.problem.is_none();
+    let mut status = session.save_status();
+    if status
+        .as_ref()
+        .is_ok_and(|s| !written(s) && s.autosave && s.problem.is_none())
+    {
+        status = session.flush_within(WAIT);
+    }
+    let problem = match &status {
+        Ok(status) if written(status) => return None,
+        Ok(status) => model::problem(status),
+        Err(_) => None,
+    };
+    let copy = folder.and_then(|folder| {
+        settings::private_folder(&folder).ok()?;
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
+        // A lock and the end of the app may come in the same second.
+        ["", " 2", " 3"].into_iter().find_map(|more| {
+            let file = model::file_name(&format!("{name} recovery {stamp}{more}"));
+            let path = folder.join(file);
+            session.write_recovery(&path).ok().map(|()| path)
+        })
+    });
+    Some((problem, copy))
 }
 
 fn now_ms() -> i64 {
@@ -156,46 +215,26 @@ impl Desk {
             session.lock();
             return self.locked(drafted, w, cx);
         }
-        let queued = browser.status.autosave && browser.status.problem.is_none();
         drop(browser);
-        self.locking = Some(session.clone());
+        let locking = Arc::new(Locking {
+            session,
+            lost: Mutex::default(),
+        });
+        self.locking = Some(locking.clone());
         self.covered = true;
         self.focus.focus(w, cx);
         cx.notify();
-        let name = match self.file.as_ref().and_then(|f| f.file_stem()) {
-            Some(stem) => stem.to_string_lossy().into_owned(),
-            None => self.new_name.clone(),
-        };
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
-        let copy = model::file_name(&format!("{name} recovery {stamp}"));
-        let folder = self.settings.recovery_folder();
+        let (name, folder) = (self.copy_name(), self.settings.recovery_folder());
         let work = cx.background_spawn(async move {
-            let status = if queued {
-                session.flush_within(WAIT)
-            } else {
-                session.save_status()
-            };
-            let problem = match &status {
-                Ok(s) if s.revision <= s.saved && s.problem.is_none() => None,
-                Ok(status) => Some(model::problem(status)),
-                Err(_) => Some(None),
-            };
-            let lost = problem.map(|problem| {
-                let path = folder.and_then(|folder| {
-                    settings::private_folder(&folder).ok()?;
-                    let path = folder.join(copy);
-                    session.write_recovery(&path).ok().map(|()| path)
-                });
-                (problem, path)
-            });
-            session.lock();
-            lost
+            locking.finish(&name, folder);
+            locking
         });
         let reason = reason.to_owned();
         cx.spawn_in(w, async move |desk, cx| {
-            let lost = work.await;
+            let locking = work.await;
             _ = desk.update_in(cx, |desk, w, cx| {
                 desk.locking = None;
+                let lost = locking.lost().take();
                 // Nobody is asked for a finger now. A password kept for Touch
                 // ID that is too old is noticed at the next unlock.
                 if let Some((new, file)) = rekeyed.zip(desk.file.clone())
@@ -203,22 +242,50 @@ impl Desk {
                 {
                     desk.key_changed(&file, &new);
                 }
-                if let Some((problem, recovery)) = lost {
-                    let problem = problem
-                        .unwrap_or_else(|| "The last changes were not saved to the file.".into());
-                    let notice = Notice {
-                        vault: desk.file.as_deref().map(settings::identity),
-                        recovery,
-                        date_ms: now_ms(),
-                        reason: format!("{reason} {problem}"),
-                    };
-                    // It stays in memory and on screen even if this fails.
-                    _ = desk.settings.add_notice(notice);
+                if let Some(lost) = lost {
+                    desk.tell_lost(&reason, lost);
                 }
                 desk.locked(drafted, w, cx);
             });
         })
         .detach();
+    }
+
+    fn copy_name(&self) -> String {
+        match self.file.as_ref().and_then(|f| f.file_stem()) {
+            Some(stem) => stem.to_string_lossy().into_owned(),
+            None => self.new_name.clone(),
+        }
+    }
+
+    fn tell_lost(&mut self, reason: &str, (problem, recovery): Lost) {
+        let problem =
+            problem.unwrap_or_else(|| "The last changes were not saved to the file.".into());
+        let notice = Notice {
+            vault: self.file.as_deref().map(settings::identity),
+            recovery,
+            date_ms: now_ms(),
+            reason: format!("{reason} {problem}"),
+        };
+        // It stays in memory and on screen even if this fails.
+        _ = self.settings.add_notice(notice);
+    }
+
+    /// The system ends the app without asking: the last chance to write. The
+    /// notice is shown at the next start.
+    pub fn write_last(&mut self) {
+        let (name, folder) = (self.copy_name(), self.settings.recovery_folder());
+        let lost = if let Some(browser) = &self.browser {
+            rescue(&browser.session, &name, folder)
+        } else if let Some(locking) = &self.locking {
+            locking.finish(&name, folder);
+            locking.lost().take()
+        } else {
+            None
+        };
+        if let Some(lost) = lost {
+            self.tell_lost(QUIT, lost);
+        }
     }
 
     fn locked(&mut self, drafted: bool, w: &mut Window, cx: &mut Context<Self>) {

@@ -57,7 +57,7 @@ pub struct Desk {
     pub hidden: bool,
     _cover: Option<system::Cover>,
     /// Being written by an automatic lock, already out of the window.
-    pub locking: Option<Arc<Session>>,
+    pub locking: Option<Arc<crate::guard::Locking>>,
     pub activity: Activity,
     pub settings: Settings,
     /// The settings window is open.

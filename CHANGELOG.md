@@ -18,7 +18,7 @@ Kivarion is now written entirely in Rust, with one native client for macOS, Wind
 
 - On macOS a window in the Dock shows the icon of the app instead of the entries.
 - The database locks when the screen locks or the computer goes to sleep.
-- When an automatic lock cannot save the changes, they go to an encrypted recovery copy.
+- When an automatic lock or the end of the app cannot save the changes, they go to an encrypted recovery copy.
 - Downloading site icons is off until you turn it on.
 - Touch ID has to be turned on again after upgrading from 1.8.
 

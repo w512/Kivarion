@@ -11,9 +11,6 @@ use gpui_component::{
 use kivarion_core::{Problem, SaveStatus, Session};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-/// How long quitting from outside the window may wait for the last write.
-const LAST_WRITE: Duration = Duration::from_secs(10);
-
 /// Follows the queue of one session until it closes. A thread, because the
 /// wait blocks; it ends with the session.
 pub fn watch(session: &Arc<Session>, w: &Window, cx: &mut Context<Desk>) -> Task<()> {
@@ -173,14 +170,6 @@ impl Desk {
                 _ => {}
             },
         );
-    }
-
-    /// The system ends the app without asking: the last chance to write.
-    pub fn write_last(&mut self) {
-        let open = self.browser.as_ref().map(|b| &b.session);
-        if let Some(session) = open.or(self.locking.as_ref()) {
-            _ = session.flush_within(LAST_WRITE);
-        }
     }
 
     pub fn choose_copy(&mut self, then: Option<Then>, w: &mut Window, cx: &mut Context<Self>) {

@@ -2183,3 +2183,52 @@ fn closing_ends_the_session_where_no_window_is_kept(cx: &mut TestAppContext) {
     bench.unlock("123", cx);
     assert_eq!(bench.titles(cx), ["Written"]);
 }
+
+#[gpui::test]
+fn the_end_of_the_app_keeps_what_it_could_not_write(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let folder = bench.dir.path().join("settings");
+    bench.desk.update(cx, |d, _| {
+        d.settings = Settings::at(Some(folder.clone()));
+    });
+    let notice = || Settings::at(Some(folder.clone())).notice(Some(&file));
+
+    // The queue is written without a copy.
+    bench.add("First", "one", cx);
+    bench.desk.update(cx, |d, _| d.write_last());
+    assert_eq!(stored(&file), [("First".into(), "one".into())]);
+    assert!(notice().is_none());
+
+    // In a conflict the file stays as the other program left it.
+    let theirs = [std::fs::read(&file).unwrap(), vec![0]].concat();
+    std::fs::write(&file, &theirs).unwrap();
+    bench.add("Second", "two", cx);
+    bench.desk.update(cx, |d, _| d.write_last());
+    assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    let kept = notice().expect("a notice for the next start");
+    assert!(kept.reason.contains("closed before"));
+    let copy = kept.recovery.expect("a copy");
+    assert_eq!(stored(&copy).len(), 2);
+
+    // Another copy of the same second does not replace the first.
+    bench.desk.update(cx, |d, _| d.write_last());
+    assert_ne!(notice().unwrap().recovery.unwrap(), copy);
+
+    // The app ends while a lock is at work: one copy, told once.
+    let copies = || {
+        let recovery = copy.parent().unwrap();
+        std::fs::read_dir(recovery).unwrap().count()
+    };
+    let before = copies();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.auto_lock("Locked.", w, cx);
+        assert!(d.browser.is_none() && d.locking.is_some());
+        d.write_last();
+    });
+    let last = notice();
+    assert_eq!(copies(), before + 1);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.locking.is_none() && d.browser.is_none()));
+    assert!(copies() == before + 1 && notice() == last);
+}
