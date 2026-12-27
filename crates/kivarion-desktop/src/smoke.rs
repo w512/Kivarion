@@ -12,7 +12,9 @@ async fn frame(cx: &mut AsyncWindowContext) {
         w.on_next_frame(move |_, _| tx());
         w.refresh();
     });
-    rx.await;
+    // The system sends no frames to a window that others cover.
+    let late = cx.background_executor().timer(Duration::from_millis(50));
+    futures::future::select(std::pin::pin!(rx), std::pin::pin!(late)).await;
 }
 
 fn futures_channel() -> (impl FnOnce() + 'static, impl Future<Output = ()>) {
@@ -112,7 +114,21 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 d.toggle_generator(cx);
             });
             picture("edited", cx).await;
-            _ = desk.update_in(cx, |d, w, cx| d.request_lock(w, cx));
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.settle(w, cx, |_, _, _| {});
+                d.open_icons(w, cx);
+            });
+            picture("icons", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.set_icon(kivarion_core::IconChoice::Standard(19), w, cx);
+            });
+            picture("changed", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.open_history(w, cx));
+            picture("history", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.close_panel(w, cx);
+                d.request_lock(w, cx);
+            });
             picture("locked", cx).await;
             _ = desk.update_in(cx, |d, w, cx| d.begin_database(w, cx));
             picture("new", cx).await;

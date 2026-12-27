@@ -22,9 +22,6 @@ use kivarion_core::{Action, Detail};
 use std::{path::PathBuf, rc::Rc};
 use zeroize::Zeroizing;
 
-/// Bigger files are added only after a question.
-const LARGE: u64 = 10 * 1024 * 1024;
-
 /// One line, or text where line breaks have to survive.
 #[derive(Clone)]
 pub enum Text {
@@ -188,9 +185,10 @@ impl Desk {
         self.browser.as_mut()?.editor.as_mut()
     }
 
-    /// No question is open and nothing is being saved or copied.
+    /// No question or panel is open and nothing is being saved or copied.
     pub fn free(&self) -> bool {
-        self.prompt.is_none() && !self.covered && self.browser.is_some()
+        let open = self.browser.as_ref().is_some_and(|b| b.panel.is_none());
+        open && self.prompt.is_none() && !self.covered
     }
 
     fn typed(&mut self, id: usize, value: String, _: &mut Window, cx: &mut Context<Self>) {
@@ -278,7 +276,7 @@ impl Desk {
     }
 
     /// A change by the person: first the open draft, then the old format.
-    fn edit(
+    pub fn edit(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -399,7 +397,7 @@ impl Desk {
         }
     }
 
-    fn fail(&mut self, error: kivarion_core::Error, cx: &mut Context<Self>) {
+    pub fn fail(&mut self, error: kivarion_core::Error, cx: &mut Context<Self>) {
         self.error = Some(model::message(error).into());
         cx.notify();
     }
@@ -420,6 +418,15 @@ impl Desk {
         }
         browser.read_status();
         browser.open_group(Some(group), entry, w, cx);
+    }
+
+    /// The entry changed where it is: the list stays, even a search.
+    pub fn renewed(&mut self, entry: String, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = &mut self.browser {
+            browser.read_status();
+            browser.refresh(Some(entry), w, cx);
+            cx.notify();
+        }
     }
 
     pub fn name_group(&mut self, rename: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -557,67 +564,18 @@ impl Desk {
         let Some(token) = self.editor().map(|e| e.token.clone()) else {
             return;
         };
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Add".into()),
+        self.choose_file("Add", w, cx, |desk, path, w, cx| {
+            if desk.drafting(&token).is_some() {
+                let from = path.clone();
+                desk.attachable(&from, w, cx, |desk, _, w, cx| {
+                    desk.read_attachment(path, token, w, cx);
+                });
+            }
         });
-        cx.spawn_in(w, async move |desk, cx| {
-            let chosen = answer.await;
-            _ = desk.update_in(cx, |desk, w, cx| match chosen {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        desk.attach(path, token, w, cx);
-                    }
-                }
-                Ok(Err(_)) => {
-                    desk.error = Some("The system file dialog is not available.".into());
-                    cx.notify();
-                }
-                _ => {}
-            });
-        })
-        .detach();
     }
 
     fn drafting(&mut self, token: &Rc<()>) -> Option<&mut Editor> {
         self.editor().filter(|e| Rc::ptr_eq(&e.token, token))
-    }
-
-    fn attach(&mut self, path: PathBuf, token: Rc<()>, w: &mut Window, cx: &mut Context<Self>) {
-        if self.prompt.is_some() || self.drafting(&token).is_none() {
-            return;
-        }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if !kivarion_core::valid_attachment_name(&name) {
-            self.error = Some("This file name cannot be used for an attachment.".into());
-            return cx.notify();
-        }
-        let size = match std::fs::metadata(&path) {
-            Ok(file) if file.is_file() => file.len(),
-            _ => return self.fail(kivarion_core::Error::Access, cx),
-        };
-        if size <= LARGE {
-            return self.read_attachment(path, token, w, cx);
-        }
-        let text = format!(
-            "“{name}” is {}. The whole database is written again with every change, \
-             so a large file makes each save slower.",
-            model::bytes(size)
-        );
-        self.ask(
-            ("Add a large file?", text),
-            &["Add", "Cancel"],
-            None,
-            w,
-            cx,
-            |desk, choice, _, w, cx| {
-                if choice == 0 {
-                    desk.read_attachment(path, token, w, cx);
-                }
-            },
-        );
     }
 
     /// The file goes into the draft; the entry gets it with the other changes.

@@ -3645,6 +3645,7 @@ dependencies = [
 name = "kivarion-desktop"
 version = "2.0.0"
 dependencies = [
+ "chrono",
  "futures",
  "gpui",
  "gpui-component",

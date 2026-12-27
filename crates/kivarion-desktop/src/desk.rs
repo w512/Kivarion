@@ -37,6 +37,7 @@ pub struct Desk {
     pub browser: Option<Browser>,
     /// The form for a new database.
     pub fresh: Option<Fresh>,
+    pub panel_focus: FocusHandle,
     /// Suggested as the file name of a database that has no file yet.
     pub new_name: String,
     pub error: Option<SharedString>,
@@ -92,6 +93,7 @@ impl Desk {
             opening: None,
             browser: None,
             fresh: None,
+            panel_focus: cx.focus_handle(),
             new_name: String::new(),
             error: None,
             prompt: None,
@@ -408,6 +410,7 @@ impl Render for Desk {
                     .child(div().w_3().flex_shrink_0()),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_panel(cx))
             .children(self.render_prompt(cx))
     }
 }

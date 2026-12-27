@@ -3,6 +3,7 @@ use crate::{
     card,
     desk::Desk,
     edit::{Editor, Subject, subject_menu},
+    extra::Panel,
     look,
     model::{self, Line, Opened, Order},
 };
@@ -49,6 +50,7 @@ pub struct Browser {
     pub entry: Option<String>,
     pub detail: Option<Detail>,
     pub editor: Option<Editor>,
+    pub panel: Option<Panel>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
     /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
@@ -115,6 +117,7 @@ impl Browser {
             entry: None,
             detail: None,
             editor: None,
+            panel: None,
             revealed: None,
             pictures: RefCell::default(),
             listing: None,
@@ -569,6 +572,7 @@ impl Desk {
         let subject = browser
             .filter(|b| b.info.editable || b.info.can_convert)
             .map(|b| Rc::new(Subject::entry(detail, &b.groups)));
+        let live = subject.as_ref().is_some_and(|s| !s.deleted);
         let desk = cx.entity().downgrade();
         list = list.child(
             h_flex()
@@ -611,26 +615,43 @@ impl Desk {
                                 )),
                         ),
                 )
-                .when_some(subject, |row, subject| {
-                    row.when(!subject.deleted, |row| {
-                        row.child(
-                            Button::new("edit")
-                                .label("Edit")
-                                .small()
-                                .on_click(cx.listener(|d, _, w, cx| d.edit_entry(w, cx))),
-                        )
-                    })
-                    .child(
-                        Button::new("entry-actions")
-                            .icon(IconName::Ellipsis)
-                            .tooltip("Entry actions")
-                            .ghost()
+                .when(live, |row| {
+                    row.child(
+                        Button::new("edit")
+                            .label("Edit")
                             .small()
-                            .dropdown_menu(move |menu, w, cx| {
-                                subject_menu(menu, &subject, &desk, w, cx)
-                            }),
+                            .on_click(cx.listener(|d, _, w, cx| d.edit_entry(w, cx))),
                     )
-                }),
+                })
+                .child(
+                    Button::new("entry-actions")
+                        .icon(IconName::Ellipsis)
+                        .tooltip("Entry actions")
+                        .ghost()
+                        .small()
+                        .dropdown_menu(move |menu, w, cx| {
+                            type Run = fn(&mut Desk, &mut Window, &mut Context<Desk>);
+                            let item = |label: &'static str, run: Run| {
+                                let desk = desk.clone();
+                                PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                                    _ = desk.update(cx, |d, cx| run(d, w, cx));
+                                })
+                            };
+                            let menu = if live {
+                                menu.item(item("Attach File…", Desk::choose_entry_file))
+                                    .item(item("Choose Icon…", Desk::open_icons))
+                            } else {
+                                menu
+                            };
+                            let menu = menu.item(item("History…", Desk::open_history));
+                            match &subject {
+                                Some(subject) => {
+                                    subject_menu(menu.separator(), subject, &desk, w, cx)
+                                }
+                                None => menu,
+                            }
+                        }),
+                ),
         );
         let mut fields: Vec<_> = detail.fields.iter().collect();
         if card {
@@ -734,24 +755,7 @@ impl Desk {
             .when(split > 0, |list| list.child(main))
             .when(detail.fields.len() > split, |list| list.child(notes));
         if !detail.attachments.is_empty() {
-            let mut files = block();
-            for (i, file) in detail.attachments.iter().enumerate() {
-                files = files.child(
-                    h_flex()
-                        .gap_2()
-                        .px_4()
-                        .py_2p5()
-                        .when(i > 0, |row| row.border_t_1().border_color(border))
-                        .child(look::symbol(Symbol::Paperclip).small().text_color(muted))
-                        .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(model::bytes(file.size)),
-                        ),
-                );
-            }
+            let files = self.render_files(&detail.attachments, live, cx);
             list = list.child(files);
         }
         div()

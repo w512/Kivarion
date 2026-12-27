@@ -6,6 +6,7 @@ mod card;
 mod desk;
 mod draft;
 mod edit;
+mod extra;
 mod generate;
 mod look;
 mod model;

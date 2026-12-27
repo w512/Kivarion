@@ -2,7 +2,7 @@
 use crate::{EditEntry, Lock, NewDatabase, NewEntry, SaveEntry, bind, desk::Desk, edit::Text};
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
-use kivarion_core::{Action, Problem, Session};
+use kivarion_core::{Action, IconChoice, Problem, Session};
 use std::{path::PathBuf, time::Duration};
 
 struct Bench {
@@ -668,4 +668,111 @@ fn a_generated_password_is_used_only_when_asked(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let file = bench.dir.path().join("Example.kdbx");
     assert_eq!(stored(&file), [("Generated".into(), password)]);
+}
+
+#[gpui::test]
+fn attachments_of_an_entry_are_added_renamed_exported_and_restored(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.add("First", "pw", cx);
+    let id = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    let files = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+            let names = detail.attachments.iter().map(|a| a.name.clone());
+            names.collect::<Vec<_>>()
+        })
+    };
+    let source = bench.dir.path().join("note.txt");
+    std::fs::write(&source, "text").unwrap();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.attach_to_entry(id.clone(), source.clone(), w, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(files(cx), ["note.txt"]);
+
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.ask_rename("note.txt".into(), w, cx));
+    bench.desk.update_in(cx, |d, w, cx| {
+        let input = d.prompt.as_ref().unwrap().input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("a.txt", w, cx));
+    });
+    bench.answer("Rename Attachment", 0, cx);
+    assert_eq!(files(cx), ["a.txt"]);
+
+    // The open database is never replaced by an export.
+    let vault = bench.dir.path().join("Example.kdbx");
+    let out = bench.dir.path().join("out.txt");
+    for path in [&vault, &out] {
+        bench.desk.update_in(cx, |d, w, cx| {
+            d.export(id.clone(), "a.txt".into(), path.clone(), w, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(bench.read(cx, |d| d.error.is_some()), path == &vault);
+    }
+    assert_eq!(std::fs::read(&out).unwrap(), b"text");
+
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.ask_remove("a.txt".into(), w, cx));
+    bench.answer("Delete “a.txt”?", 0, cx);
+    assert!(files(cx).is_empty());
+
+    // The newest version still has it.
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.open_history(w, cx);
+        assert!(!d.free(), "nothing changes under the panel");
+        d.ask_restore(w, cx);
+    });
+    bench.answer("Restore this version?", 0, cx);
+    assert_eq!(files(cx), ["a.txt"]);
+    assert!(bench.read(cx, |d| d.free() && d.error.is_none()));
+}
+
+#[gpui::test]
+fn an_icon_changes_only_the_entry_it_was_chosen_for(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.add("First", "pw", cx);
+    let first = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.open_icons(w, cx);
+        d.set_icon(IconChoice::Standard(19), w, cx);
+    });
+    cx.run_until_parked();
+    let icon = |id: &str, cx: &mut VisualTestContext| {
+        let row = bench.session(cx).get_entry(id).unwrap().row;
+        (row.icon, row.custom_icon.is_some())
+    };
+    assert_eq!(icon(&first, cx), (19, false));
+
+    let text = bench.dir.path().join("not.png");
+    std::fs::write(&text, "text").unwrap();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.icon_from(first.clone(), text, w, cx));
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.error.is_some()));
+    assert_eq!(icon(&first, cx), (19, false));
+
+    // Another entry was opened while the file was being chosen.
+    bench.add("Second", "pw", cx);
+    let second = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.png");
+    let choose = |id: &str, cx: &mut VisualTestContext| {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.icon_from(id.into(), image.into(), w, cx));
+        cx.run_until_parked();
+    };
+    choose(&first, cx);
+    assert!(bench.read(cx, |d| d.error.is_some()));
+    assert!(!icon(&first, cx).1 && !icon(&second, cx).1);
+    choose(&second, cx);
+    assert!(icon(&second, cx).1);
+
+    // The panel goes away with the database.
+    bench.desk.update_in(cx, |d, w, cx| d.open_history(w, cx));
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_none()));
 }
