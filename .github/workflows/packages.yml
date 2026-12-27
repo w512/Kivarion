@@ -1,0 +1,66 @@
+# The packages for Windows and Linux. A tag also gets a draft release with them;
+# the files for macOS are made and attached by hand: see RELEASING.md.
+name: Packages
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build and try the Debian package and the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/linux-deps.sh
+          sudo apt-get install -y dpkg-dev desktop-file-utils patchelf dbus xvfb mesa-vulkan-drivers
+          bash scripts/package-linux.sh
+      - name: Build and try the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kivarion-${{ runner.os }}
+          path: target/dist/*
+          if-no-files-found: error
+          overwrite: true
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kivarion-*
+          merge-multiple: true
+          path: target/dist
+      - name: Prepare draft for manual publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/draft-release.sh

@@ -1,6 +1,6 @@
 # Releasing Kivarion
 
-The app is built, signed and notarized on a Mac. GitHub Actions only creates a draft with the release notes when a tag is pushed. Publication is a separate step.
+The macOS app is built, signed and notarized on a Mac. GitHub Actions builds the packages for Windows and Linux and creates a draft with them when a tag is pushed. Publication is a separate step.
 
 ## Prepare a build
 
@@ -9,7 +9,19 @@ The app is built, signed and notarized on a Mac. GitHub Actions only creates a d
 3. Run the checks in [README.md](README.md).
 4. Run `python3 scripts/build-number.py next`. It raises `CFBundleVersion` when the code differs from the previous build. Sparkle compares this integer. Commit the new number before tagging.
 
+## Build the Windows and Linux packages
+
+Run **Actions → Packages → Run workflow** on master before tagging. It builds the packages, installs them over 1.8.1, starts the app and uninstalls it. Nothing is published. Try the files from the workflow on real systems:
+
+- `Kivarion-2.0.0-x64-setup.exe`, not signed
+- `Kivarion-2.0.0_amd64.deb`
+- `Kivarion-2.0.0-x86_64.AppImage`
+
+The scripts are `scripts/package-windows.ps1` and `scripts/package-linux.sh`.
+
 ## Signing setup
+
+This part and the next one are for macOS.
 
 Keep private keys and account credentials outside the checkout. Four things are needed.
 
@@ -53,7 +65,7 @@ git tag -a v2.0.0 -m "Kivarion 2.0.0"
 git push origin refs/tags/v2.0.0
 ```
 
-The workflow checks that the tag matches the version and creates a draft. It never changes an existing release. Attach the three files to the draft, nothing else from `target/`.
+The workflow builds the packages again, checks that the tag matches the version and creates a draft with the three packages and `SHA256SUMS.txt`. It never changes a published release. Attach the three macOS files to the draft, nothing else from `target/`.
 
 Publish the release as the latest one, not as a pre-release: installed copies read the feed from [releases/latest](https://github.com/w512/Kivarion/releases/latest/download/appcast.xml). Every later release needs its own `appcast.xml`, or the update check fails.
 

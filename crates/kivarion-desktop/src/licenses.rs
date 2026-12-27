@@ -46,6 +46,10 @@ fn load(file: &Path) -> Vec<Component> {
     serde_json::from_slice(&data).unwrap_or_default()
 }
 
+pub fn count() -> usize {
+    file().map_or(0, |file| load(&file).len())
+}
+
 impl Desk {
     pub fn show_licenses(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(w, cx);

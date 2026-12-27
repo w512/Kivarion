@@ -132,6 +132,11 @@ fn menus(cx: &mut App) {
 }
 
 fn main() {
+    // Asked by the package scripts: the app starts and finds its files.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        let count = licenses::count();
+        return println!("{NAME} {}, {count} components", env!("CARGO_PKG_VERSION"));
+    }
     // Asked by scripts/check-dmg-macos.py. They open no window.
     #[cfg(target_os = "macos")]
     match std::env::args().nth(1).as_deref() {

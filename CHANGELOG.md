@@ -2,7 +2,7 @@
 
 ## 2.0.0
 
-Kivarion is now a native macOS app written in Swift and Rust instead of Tauri. Windows and Linux builds end with 1.8.1.
+Kivarion is now written entirely in Rust, with one native client for macOS, Windows and Linux instead of Tauri.
 
 ### Databases
 
@@ -16,11 +16,16 @@ Kivarion is now a native macOS app written in Swift and Rust instead of Tauri. W
 
 ### Security
 
-- The database locks when the Mac locks or goes to sleep.
+- The database locks when the screen locks or the computer goes to sleep.
 - When an automatic lock cannot save the changes, they go to an encrypted recovery copy.
 - Downloading site icons is off until you turn it on.
 - Touch ID has to be turned on again after upgrading from 1.8.
 
 ### Updates
 
-- Check for new versions with Kivarion → Check for Updates…. Automatic checks are off until you turn them on in Settings.
+- On macOS, check for new versions with Kivarion → Check for Updates…. Automatic checks are off until you turn them on in Settings. On Windows and Linux, Settings has a link to the releases.
+
+### Packages
+
+- The Windows installer and the Debian package replace 1.8. A copy installed from the `.msi` has to be removed by hand.
+- There are no `.msi` and `.rpm` packages any more. The Linux packages need glibc 2.39, as in Ubuntu 24.04 and Debian 13.

@@ -8,9 +8,9 @@ A password manager that works with KeePass databases (`.kdbx` files). There is n
 
 - **KDBX 4.1 databases**, unlocked with a master password, a key file or both. KDBX 4.0 files are converted to 4.1 with the first change, after a question. Files with elements Kivarion does not know open read-only.
 - **Automatic saving** with rotating backups beside the database. If another app changed the file, Kivarion asks instead of overwriting it.
-- **Entries** with protected fields, credit cards, icons, attachments with Quick Look, and history with restore.
-- **Automatic locking** after inactivity, when switching to another app, and when the Mac locks or sleeps. Copied passwords are cleared from the clipboard.
-- **Touch ID** and a password generator.
+- **Entries** with protected fields, credit cards, icons, attachments, and history with restore.
+- **Automatic locking** after inactivity, when switching to another app, and when the computer locks or sleeps. Copied passwords are cleared from the clipboard.
+- **Touch ID** on the Mac, and a password generator.
 
 Kivarion goes online only to check for updates and to download site icons. Both happen only when you ask, or after you turn them on in **Settings…**.
 
@@ -27,7 +27,19 @@ open "target/Kivarion.app"
 
 The build compiles both architectures into one app and signs it locally. The app includes a pinned [Sparkle](https://sparkle-project.org) release, downloaded on the first build. Signed and notarized releases are described in [RELEASING.md](RELEASING.md).
 
-To try your build, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. It is a KDBX 4.0 file: the first change asks to convert it to 4.1 and keeps the old version as `.bak`. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
+## Build on Windows and Linux
+
+Install rustup with the stable toolchain. Windows also needs the Visual Studio build tools with the Windows SDK. On Ubuntu, `scripts/linux-deps.sh` installs the libraries.
+
+```sh
+cargo +stable build --locked --release -p kivarion-desktop
+```
+
+`scripts/package-windows.ps1` and `scripts/package-linux.sh` build the installer, the Debian package and the AppImage.
+
+## Try it
+
+To try your build, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. It is a KDBX 4.0 file: the first change asks to convert it to 4.1 and keeps the old version as `.bak`. Changes in a writable database are saved automatically. Use ⌘L (Ctrl+L on Windows and Linux) to lock the vault. Closing the window quits the app after everything is written.
 
 ## Checks
 
