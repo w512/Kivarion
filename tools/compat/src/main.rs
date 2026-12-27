@@ -47,10 +47,10 @@ fn main() -> Result<()> {
         _ => "OPEN_FAILED",
     })?;
     if !matches!(db.config.version, DatabaseVersion::KDB4(0 | 1)) {
-        return Err("READ_ONLY_VERSION: доступно только чтение этой версии".into());
+        return Err("READ_ONLY_VERSION: this version can only be read".into());
     }
     if !policy::recognized(&Database::get_xml(&mut bytes.as_slice(), key(factor)?)?)? {
-        return Err("READ_ONLY_XML: обнаружены неподдерживаемые элементы или атрибуты".into());
+        return Err("READ_ONLY_XML: unsupported elements or attributes found".into());
     }
     let opened = start.elapsed();
     let version = db.config.version.clone();
