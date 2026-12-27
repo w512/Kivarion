@@ -472,7 +472,7 @@ fn groups_are_named_moved_to_the_bin_and_restored(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::unlocked("", cx);
     bench
         .desk
-        .update_in(cx, |d, w, cx| d.name_group(false, w, cx));
+        .update_in(cx, |d, w, cx| d.name_group(None, w, cx));
     cx.run_until_parked();
     cx.simulate_input("Work");
     bench.answer("New Group", 0, cx);
@@ -1279,4 +1279,210 @@ fn collapsed_groups_stay_collapsed_after_a_restart(cx: &mut TestAppContext) {
     bench.desk.update(cx, |d, cx| d.toggle_group(&root, cx));
     restart(cx);
     assert_eq!(shown(cx), all);
+}
+
+/// Holds what is at `from` over `to`.
+fn drag(from: &'static str, to: &'static str, cx: &mut VisualTestContext) {
+    let mut center = |name| cx.debug_bounds(name).expect(name).center();
+    let (from, to) = (center(from), center(to));
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + point(px(6.), px(6.)), Some(left), none);
+    cx.simulate_mouse_move(to, Some(left), none);
+    cx.run_until_parked();
+}
+
+fn drop_at(to: &'static str, cx: &mut VisualTestContext) {
+    let to = cx.debug_bounds(to).expect(to).center();
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn entries_and_groups_are_dragged_and_taken_back(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let session = bench.session(cx);
+    let root = session.list_groups().unwrap()[0].id.clone();
+    let group = |parent: &str, name: &str| {
+        let made = session.save_group(None, parent.to_owned(), name.into());
+        made.unwrap()
+    };
+    let work = group(&root, "Work");
+    let bank = group(&root, "Bank");
+    let deep = group(&bank, "Deep");
+    bench.desk.update_in(cx, |d, w, cx| {
+        let browser = d.browser.as_mut().unwrap();
+        browser.reload_groups().unwrap();
+        browser.open_group(Some(root.clone()), None, w, cx);
+    });
+    cx.run_until_parked();
+    bench.add("Mail", "first", cx);
+    let parent = |id: &str| {
+        let groups = session.list_groups().unwrap();
+        let found = groups.into_iter().find(|g| g.id == id);
+        found.and_then(|g| g.parent_id).unwrap()
+    };
+    let inside = |id: &str| session.list_entries(id, 0, 10).unwrap().len();
+    let offered = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| d.browser.as_ref().unwrap().moved.is_some())
+    };
+
+    // The list of the old group stays, without the entry.
+    drag("entry-Mail", "group-Work", cx);
+    drop_at("group-Work", cx);
+    assert_eq!((inside(&root), inside(&work)), (0, 1));
+    assert!(bench.titles(cx).is_empty() && offered(cx));
+    bench.desk.update_in(cx, |d, w, cx| d.undo_move(w, cx));
+    cx.run_until_parked();
+    assert_eq!((inside(&root), inside(&work)), (1, 0));
+    assert_eq!(bench.titles(cx), ["Mail"]);
+    assert!(!offered(cx));
+
+    // Among all entries it stays, and the offer passes.
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.select_group(None, w, cx));
+    cx.run_until_parked();
+    drag("entry-Mail", "group-Work", cx);
+    drop_at("group-Work", cx);
+    assert_eq!((bench.titles(cx).len(), inside(&work)), (1, 1));
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    assert!(!offered(cx));
+
+    // A group does not go into its own branch.
+    drag("group-Bank", "group-Deep", cx);
+    drop_at("group-Deep", cx);
+    assert_eq!((parent(&bank), parent(&deep)), (root.clone(), bank.clone()));
+    drag("group-Bank", "group-Work", cx);
+    drop_at("group-Work", cx);
+    assert_eq!((parent(&bank), parent(&deep)), (work.clone(), bank.clone()));
+    bench.desk.update_in(cx, |d, w, cx| d.undo_move(w, cx));
+    cx.run_until_parked();
+    assert_eq!(parent(&bank), root);
+
+    // Esc and the lock let go of it.
+    drag("entry-Mail", "group-Bank", cx);
+    cx.simulate_keystrokes("escape");
+    drop_at("group-Bank", cx);
+    assert_eq!(inside(&work), 1);
+    drag("entry-Mail", "group-Bank", cx);
+    bench.desk.update_in(cx, |d, w, cx| d.lock(w, cx));
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+}
+
+#[gpui::test]
+fn a_collapsed_group_opens_under_a_dragged_entry(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let session = bench.session(cx);
+    let root = session.list_groups().unwrap()[0].id.clone();
+    let bank = session
+        .save_group(None, root.clone(), "Bank".into())
+        .unwrap();
+    session
+        .save_group(None, bank.clone(), "Deep".into())
+        .unwrap();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.browser.as_mut().unwrap().reload_groups().unwrap();
+        d.toggle_group(&bank, cx);
+        d.select_group(Some(root), w, cx);
+    });
+    cx.run_until_parked();
+    bench.add("Mail", "first", cx);
+    let shown =
+        |cx: &mut VisualTestContext| bench.read(cx, |d| d.browser.as_ref().unwrap().shown());
+    let before = shown(cx);
+    drag("entry-Mail", "group-Bank", cx);
+    assert_eq!(shown(cx), before);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), before + 1);
+    // The Recycle Bin asks as the menu does.
+    drag("entry-Mail", "group-Recycle Bin", cx);
+    drop_at("group-Recycle Bin", cx);
+    bench.answer("Move this item to the Recycle Bin?", 0, cx);
+    assert!(session.search("").unwrap().is_empty());
+}
+
+#[gpui::test]
+fn the_groups_scroll_under_a_dragged_entry(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let session = bench.session(cx);
+    let root = session.list_groups().unwrap()[0].id.clone();
+    for n in 0..80 {
+        let name = format!("Group {n}");
+        session.save_group(None, root.clone(), name).unwrap();
+    }
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.browser.as_mut().unwrap().reload_groups().unwrap();
+        d.select_group(Some(root), w, cx);
+    });
+    cx.run_until_parked();
+    bench.add("Mail", "first", cx);
+    let area = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let list = &d.browser.as_ref().unwrap().groups_scroll;
+            let list = list.0.borrow().base_handle.clone();
+            (list.bounds(), list.offset().y)
+        })
+    };
+    drag("entry-Mail", "group-Group 1", cx);
+    let (bounds, before) = area(cx);
+    let edge = bounds.bottom_center() - point(px(0.), px(5.));
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(edge, Some(left), none);
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    let after = area(cx).1;
+    assert!(after < before - px(30.), "{before:?} {after:?}");
+    // It ends with the drag.
+    cx.simulate_keystrokes("escape");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(area(cx).1, after);
+}
+
+#[gpui::test]
+fn a_right_click_on_a_group_offers_its_commands(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let session = bench.session(cx);
+    let root = session.list_groups().unwrap()[0].id.clone();
+    let work = session.save_group(None, root.clone(), "Work".into());
+    let work = work.unwrap();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.browser.as_mut().unwrap().reload_groups().unwrap();
+        d.select_group(Some(root.clone()), w, cx);
+    });
+    cx.run_until_parked();
+    let click = |name: &'static str, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(name).expect(name).center();
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+    };
+    // Another group than the one shown, which stays.
+    click("group-Work", cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    bench.desk.update_in(cx, |d, w, cx| {
+        let prompt = d.prompt.as_ref().expect("a question");
+        assert_eq!(prompt.title, "Rename Group");
+        let input = prompt.input.clone().unwrap();
+        assert_eq!(input.read(cx).value(), "Work");
+        input.update(cx, |input, cx| input.set_value("Office", w, cx));
+        d.answer(0, w, cx);
+    });
+    cx.run_until_parked();
+    bench.read(cx, |d| {
+        let browser = d.browser.as_ref().unwrap();
+        assert_eq!(browser.group_name(&work), "Office");
+        assert_eq!(browser.group.as_ref(), Some(&root));
+    });
+    click("group-Office", cx);
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    bench.answer("Move this item to the Recycle Bin?", 0, cx);
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().deleted(&work)));
 }

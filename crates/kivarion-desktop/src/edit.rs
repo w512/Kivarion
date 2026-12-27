@@ -399,6 +399,13 @@ impl Desk {
         if self.free() {
             self.error = None;
             self.settle(w, cx, |desk, w, cx| {
+                let then = |desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>| {
+                    // Only the last change can be taken back.
+                    if let Some(browser) = &mut desk.browser {
+                        browser.moved = None;
+                    }
+                    then(desk, w, cx);
+                };
                 desk.allow_editing(w, cx, Box::new(then));
             });
         }
@@ -535,6 +542,20 @@ impl Desk {
         browser.open_group(Some(group), entry, w, cx);
     }
 
+    /// A group has another name; what is shown stays.
+    fn renamed(&mut self, cx: &mut Context<Self>) {
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        if let Err(error) = browser.reload_groups() {
+            return self.fail(error, cx);
+        }
+        browser.read_status();
+        // Its path is in the card.
+        browser.show(browser.entry.clone());
+        cx.notify();
+    }
+
     /// The entry changed where it is: the list stays, even a search.
     pub fn renewed(&mut self, entry: String, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(browser) = &mut self.browser {
@@ -544,10 +565,13 @@ impl Desk {
         }
     }
 
-    pub fn name_group(&mut self, rename: bool, w: &mut Window, cx: &mut Context<Self>) {
+    /// Renames a group, or adds one to the group that is shown.
+    pub fn name_group(&mut self, renamed: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         self.edit(w, cx, move |desk, w, cx| {
             let Some(browser) = &desk.browser else { return };
-            let Some(parent) = browser.parent().filter(|p| !browser.deleted(p)) else {
+            let rename = renamed.is_some();
+            let parent = renamed.or_else(|| browser.parent());
+            let Some(parent) = parent.filter(|p| !browser.deleted(p)) else {
                 return;
             };
             let old = if rename {
@@ -573,6 +597,7 @@ impl Desk {
                     let Some(browser) = &desk.browser else { return };
                     let id = rename.then(|| parent.clone());
                     match browser.session.save_group(id, parent, name) {
+                        Ok(_) if rename => desk.renamed(cx),
                         Ok(id) => desk.changed(id, None, w, cx),
                         Err(kivarion_core::Error::Invalid) => {
                             desk.error = Some("Enter a name for the group.".into());
@@ -598,6 +623,15 @@ impl Desk {
                 Action::Permanent | Action::Trash => Some(permanent),
                 _ => None,
             };
+            // It need not be the one that is shown.
+            let name = desk.browser.as_ref().map(|b| {
+                if group {
+                    return b.group_name(&id).to_owned();
+                }
+                let entry = b.session.get_entry(&id);
+                entry.map_or(String::new(), |e| model::title(&e.row).to_owned())
+            });
+            let name = name.unwrap_or_default();
             let work = move |desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>| {
                 let Some(browser) = &desk.browser else { return };
                 match browser.session.relocate(id.clone(), group, action) {
@@ -621,7 +655,7 @@ impl Desk {
                 ),
             };
             desk.ask(
-                (title, text),
+                (title, format!("“{name}”. {text}")),
                 &choices,
                 Some(0),
                 w,
@@ -992,6 +1026,13 @@ pub struct Subject {
 }
 
 impl Subject {
+    /// The commands of a group in the list. The bin itself has none.
+    pub fn listed(id: &str, groups: &[kivarion_core::Group]) -> Option<Rc<Self>> {
+        let group = groups.iter().find(|g| g.id == id)?;
+        let bin = group.recycle_bin && group.trash_enabled;
+        (!bin).then(|| Rc::new(Self::group(group, groups)))
+    }
+
     pub fn entry(detail: &Detail, groups: &[kivarion_core::Group]) -> Self {
         let parent = &detail.row.group_id;
         Self {
@@ -1047,10 +1088,10 @@ pub fn subject_menu(
         menu = menu.item(item("Restore", subject, desk, || Action::Restore));
     } else {
         if subject.group {
-            let desk = desk.clone();
+            let (desk, id) = (desk.clone(), subject.id.clone());
             menu = menu.item(
                 PopupMenuItem::new("Rename Group…").on_click(move |_, w, cx| {
-                    _ = desk.update(cx, |d, cx| d.name_group(true, w, cx));
+                    _ = desk.update(cx, |d, cx| d.name_group(Some(id.clone()), w, cx));
                 }),
             );
         }

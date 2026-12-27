@@ -5,6 +5,7 @@ mod browser;
 mod card;
 mod desk;
 mod draft;
+mod drag;
 mod edit;
 mod extra;
 mod generate;

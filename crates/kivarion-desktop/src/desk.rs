@@ -64,6 +64,7 @@ pub struct Desk {
     clearing: Option<Task<()>>,
     /// Keeps the height of the notes a moment after the last move.
     pub stretching: Option<Task<()>>,
+    pub hover: crate::drag::Hover,
 }
 
 impl Desk {
@@ -131,6 +132,7 @@ impl Desk {
             copied: None,
             clearing: None,
             stretching: None,
+            hover: Default::default(),
         };
         Self::watch_idle(w, cx);
         desk.read_notice();
@@ -194,6 +196,7 @@ impl Desk {
     }
 
     pub fn select(&mut self, file: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
+        self.end_drag(w, cx);
         self.close();
         self.fresh = None;
         self.prompt = None;
@@ -446,7 +449,12 @@ impl Render for Desk {
             .size_full()
             .relative()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|d, _, _, _| d.activity = Activity::now()))
+            .capture_key_down(cx.listener(|d, event: &KeyDownEvent, w, cx| {
+                d.activity = Activity::now();
+                if event.keystroke.key == "escape" && d.end_drag(w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|d, _: &OpenFile, w, cx| d.choose(false, w, cx)))
@@ -455,7 +463,7 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &NewDatabase, w, cx| d.begin_database(w, cx)))
             .on_action(cx.listener(|d, _: &NewEntry, w, cx| d.new_entry(false, w, cx)))
             .on_action(cx.listener(|d, _: &NewCard, w, cx| d.new_entry(true, w, cx)))
-            .on_action(cx.listener(|d, _: &NewGroup, w, cx| d.name_group(false, w, cx)))
+            .on_action(cx.listener(|d, _: &NewGroup, w, cx| d.name_group(None, w, cx)))
             .on_action(cx.listener(|d, _: &EditEntry, w, cx| d.edit_entry(w, cx)))
             .on_action(cx.listener(|d, _: &RestoreBackup, w, cx| d.open_restore(w, cx)))
             .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))

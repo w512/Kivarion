@@ -2,6 +2,7 @@
 use crate::{
     card,
     desk::Desk,
+    drag::{Dragged, Moved, draggable},
     edit::{Editor, Subject, subject_menu},
     extra::Panel,
     look,
@@ -16,7 +17,7 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
@@ -43,7 +44,7 @@ pub struct Browser {
     collapsed: HashSet<String>,
     lines: Vec<Line>,
     groups_focus: FocusHandle,
-    groups_scroll: UniformListScrollHandle,
+    pub groups_scroll: UniformListScrollHandle,
     /// `None` shows all entries.
     pub group: Option<String>,
     query: String,
@@ -55,6 +56,7 @@ pub struct Browser {
     pub editor: Option<Editor>,
     pub panel: Option<Panel>,
     pub preview: Option<Preview>,
+    pub moved: Option<Moved>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
     /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
@@ -123,6 +125,7 @@ impl Browser {
             editor: None,
             panel: None,
             preview: None,
+            moved: None,
             revealed: None,
             pictures: RefCell::default(),
             listing: None,
@@ -261,6 +264,33 @@ impl Browser {
             self.collapsed.insert(id.to_owned());
         }
         self.lines = model::lines(&self.groups, &self.collapsed);
+    }
+
+    /// Only for now: what is remembered changes with a click.
+    pub fn expand(&mut self, id: &str) {
+        if self.collapsed.remove(id) {
+            self.lines = model::lines(&self.groups, &self.collapsed);
+        }
+    }
+
+    /// The list stays where it is: an entry leaves only the list of its old
+    /// group and comes back into it.
+    pub fn moved_entry(&mut self, id: &str, target: &str, w: &mut Window, cx: &mut Context<Desk>) {
+        let whole = self.group.is_none() || !self.query.trim().is_empty();
+        let here = whole || self.group.as_deref() == Some(target);
+        let row = self.rows.iter().position(|r| r.id == id);
+        if self.loading || (here && row.is_none()) {
+            return self.refresh(Some(id.to_owned()), w, cx);
+        }
+        let Some(row) = row else { return };
+        if here {
+            self.rows[row].group_id = target.to_owned();
+        } else {
+            self.rows.remove(row);
+        }
+        if self.entry.as_deref() == Some(id) {
+            self.show(here.then(|| id.to_owned()));
+        }
     }
 
     #[cfg(test)]
@@ -443,6 +473,7 @@ impl Desk {
         let hover = active.opacity(0.45);
         let (muted, accent) = (theme.muted_foreground, theme.link);
         let current = browser.group_line();
+        let editable = browser.info.editable || browser.info.can_convert;
         range
             .map(|i| {
                 let line = i.checked_sub(1).and_then(|i| browser.lines.get(i));
@@ -453,8 +484,22 @@ impl Desk {
                 let count = count.filter(|_| counts);
                 let name = SharedString::from(name.to_owned());
                 let toggle = id.clone();
-                h_flex()
+                let target = id.clone().filter(|_| editable);
+                let item = group
+                    .filter(|g| editable && model::movable(&browser.groups, &g.id))
+                    .and_then(|g| {
+                        Some(Dragged {
+                            id: g.id.clone(),
+                            group: true,
+                            parent: g.parent_id.clone()?,
+                            name: name.clone(),
+                        })
+                    });
+                let row = h_flex()
                     .id(("group", i))
+                    .debug_selector(|| format!("group-{name}"))
+                    .border_1()
+                    .border_color(transparent_black())
                     .role(Role::TreeItem)
                     .aria_label(name.clone())
                     .aria_selected(i == current)
@@ -516,8 +561,27 @@ impl Desk {
                             b.groups_focus.focus(w, cx);
                         }
                         d.select_group(id.clone(), w, cx);
-                    }))
-                    .into_any_element()
+                    }));
+                let Some(target) = target else {
+                    return row.into_any_element();
+                };
+                let row = Self::accepting(row, target.clone(), cx);
+                let row = draggable(row, item);
+                if group.is_some_and(|g| g.recycle_bin && g.trash_enabled) {
+                    return row.into_any_element();
+                }
+                let desk = cx.entity().downgrade();
+                row.context_menu(move |menu, w, cx| {
+                    let subject = desk.upgrade().and_then(|desk| {
+                        let browser = desk.read(cx).browser.as_ref()?;
+                        Subject::listed(&target, &browser.groups)
+                    });
+                    match subject {
+                        Some(subject) => subject_menu(menu, &subject, &desk, w, cx),
+                        None => menu,
+                    }
+                })
+                .into_any_element()
             })
             .collect()
     }
@@ -535,14 +599,23 @@ impl Desk {
         // The library makes its own list selection almost transparent.
         let (active, hover) = (theme.sidebar_accent, theme.list_hover);
         let muted = theme.muted_foreground;
+        let editable = browser.info.editable || browser.info.can_convert;
         range
             .filter_map(|i| Some((i, browser.rows.get(i)?)))
             .map(|(i, row)| {
                 let selected = browser.entry.as_ref() == Some(&row.id);
                 let id = row.id.clone();
                 let title = SharedString::from(model::title(row).to_owned());
-                h_flex()
+                let movable = editable && !browser.deleted(&row.group_id);
+                let item = movable.then(|| Dragged {
+                    id: id.clone(),
+                    group: false,
+                    parent: row.group_id.clone(),
+                    name: title.clone(),
+                });
+                let line = h_flex()
                     .id(("entry", i))
+                    .debug_selector(|| format!("entry-{title}"))
                     .role(Role::ListBoxOption)
                     .aria_label(title.clone())
                     .aria_selected(selected)
@@ -583,8 +656,8 @@ impl Desk {
                                 event.modifiers().secondary(cx) && b.entry.as_ref() == Some(&id);
                             d.open_entry((!off).then(|| id.clone()), w, cx);
                         }
-                    }))
-                    .into_any_element()
+                    }));
+                draggable(line, item).into_any_element()
             })
             .collect()
     }
@@ -843,6 +916,7 @@ impl Desk {
             .text_color(side_text)
             .track_focus(&browser.groups_focus)
             .on_key_down(cx.listener(Self::group_key))
+            .on_drag_move(cx.listener(Self::drag_scroll))
             .child(
                 uniform_list(
                     "groups",
@@ -871,9 +945,7 @@ impl Desk {
             );
         let editable = browser.info.editable || browser.info.can_convert;
         let current = browser.group.as_ref().filter(|_| editable);
-        let subject = current
-            .and_then(|id| browser.groups.iter().find(|g| &g.id == id))
-            .map(|g| Rc::new(Subject::group(g, &browser.groups)));
+        let subject = current.and_then(|id| Subject::listed(id, &browser.groups));
         let desk = cx.entity().downgrade();
         let sorting = cx.entity().downgrade();
         let order = browser.order;
@@ -970,6 +1042,7 @@ impl Desk {
         };
         v_flex()
             .size_full()
+            .relative()
             .children(self.render_problem(cx))
             .children(
                 self.render_notice(cx)
@@ -996,6 +1069,7 @@ impl Desk {
                         .child(resizable_panel().child(detail)),
                 ),
             )
+            .children(self.render_moved(cx))
             .into_any_element()
     }
 
@@ -1051,7 +1125,7 @@ impl Desk {
                                     }))
                                     .separator()
                                     .item(item("New Group…", |d, w, cx| {
-                                        d.name_group(false, w, cx)
+                                        d.name_group(None, w, cx)
                                     }))
                             }),
                     )

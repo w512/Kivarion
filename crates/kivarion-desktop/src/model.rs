@@ -83,12 +83,27 @@ pub fn path(groups: &[Group], id: &str) -> String {
     names.join(" › ")
 }
 
+/// The root, the bin with all in it and what holds the bin stay in place.
+pub fn movable(groups: &[Group], id: &str) -> bool {
+    let bins = groups.iter().filter(|g| g.recycle_bin && g.trash_enabled);
+    let holds = |bin: &Group| chain(groups, &bin.id).iter().any(|g| g.id == id);
+    parent(groups, id).is_some() && !deleted(groups, id) && !bins.into_iter().any(holds)
+}
+
+/// Whether an entry of `parent`, or the group `moved`, can go to `target`.
+pub fn accepts(groups: &[Group], parent: &str, moved: Option<&str>, target: &str) -> bool {
+    let chain = chain(groups, target);
+    !chain.is_empty()
+        && target != parent
+        && !deleted(groups, target)
+        && moved.is_none_or(|moved| chain.iter().all(|g| g.id != moved))
+}
+
 /// Where an entry of `parent`, or the group `moved`, can go.
 pub fn targets(groups: &[Group], parent: &str, moved: Option<&str>) -> Vec<(String, String)> {
     groups
         .iter()
-        .filter(|g| g.id != parent && !deleted(groups, &g.id))
-        .filter(|g| moved.is_none_or(|m| chain(groups, &g.id).iter().all(|c| c.id != m)))
+        .filter(|g| accepts(groups, parent, moved, &g.id))
         .map(|g| (g.id.clone(), path(groups, &g.id)))
         .collect()
 }

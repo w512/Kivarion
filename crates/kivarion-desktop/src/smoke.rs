@@ -107,6 +107,43 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 cx.notify();
             });
             picture("shown", cx).await;
+            // The first entry goes to the group on the fourth line and back.
+            let send = |event: PlatformInput, cx: &mut AsyncWindowContext| {
+                _ = cx.update(|w, cx| _ = w.dispatch_event(event, cx));
+            };
+            let (from, to) = (point(px(300.), px(110.)), point(px(90.), px(152.)));
+            let down = MouseDownEvent {
+                position: from,
+                click_count: 1,
+                ..Default::default()
+            };
+            send(PlatformInput::MouseDown(down), cx);
+            for position in [from + point(px(8.), px(8.)), to] {
+                let step = MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                };
+                send(PlatformInput::MouseMove(step), cx);
+            }
+            picture("dragged", cx).await;
+            let up = MouseUpEvent {
+                position: to,
+                click_count: 1,
+                ..Default::default()
+            };
+            send(PlatformInput::MouseUp(up), cx);
+            picture("moved", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.undo_move(w, cx));
+            let right = MouseDownEvent {
+                button: MouseButton::Right,
+                position: to,
+                click_count: 1,
+                ..Default::default()
+            };
+            send(PlatformInput::MouseDown(right), cx);
+            picture("commands", cx).await;
+            _ = cx.update(|w, cx| w.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx));
             _ = desk.update_in(cx, |d, w, cx| {
                 d.edit_entry(w, cx);
                 d.toggle_generator(cx);
@@ -237,7 +274,7 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
         });
         println!("smoke: editor");
         cx.background_executor().timer(Duration::from_secs(4)).await;
-        _ = desk.update_in(cx, |d, w, cx| d.name_group(false, w, cx));
+        _ = desk.update_in(cx, |d, w, cx| d.name_group(None, w, cx));
         println!("smoke: question");
         cx.background_executor().timer(Duration::from_secs(4)).await;
         _ = cx.update(|_, cx| cx.quit());

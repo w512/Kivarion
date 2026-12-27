@@ -97,6 +97,7 @@ impl Desk {
         if self.locking.is_some() {
             return;
         }
+        self.end_drag(w, cx);
         let Some(mut browser) = self.browser.take() else {
             if self.opening.is_some() {
                 self.lock(w, cx);
