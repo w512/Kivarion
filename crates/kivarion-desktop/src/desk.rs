@@ -135,6 +135,7 @@ impl Desk {
             hover: Default::default(),
         };
         Self::watch_idle(w, cx);
+        Self::watch_system(w, cx);
         desk.read_notice();
         if file.is_some() {
             desk.select(file, w, cx);
@@ -371,7 +372,10 @@ impl Desk {
         if secret && after > 0 {
             self.clear_after(after, cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        // Clipboard managers are asked not to keep a secret.
+        if !(secret && crate::system::copy_secret(&text)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         cx.notify();
     }
 
@@ -410,6 +414,8 @@ impl Focusable for Desk {
 
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "smoke")]
+        crate::smoke::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let typing = match &self.browser {
             None => match &self.fresh {
                 Some(fresh) => fresh.typing_secret(w, cx),

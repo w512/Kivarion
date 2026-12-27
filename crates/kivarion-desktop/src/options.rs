@@ -271,6 +271,13 @@ impl Desk {
                 ),
             ))
             .child(Self::toggle(
+                "system-lock",
+                "Lock when the computer sleeps or its screen is locked",
+                values.lock_on_system_lock,
+                |v, on| v.lock_on_system_lock = on,
+                cx,
+            ))
+            .child(Self::toggle(
                 "focus-lock",
                 "Lock when switching to another app",
                 values.lock_on_focus_loss,

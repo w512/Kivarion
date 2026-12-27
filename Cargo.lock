@@ -3654,10 +3654,13 @@ dependencies = [
  "kivarion-core",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
+ "zbus 5.19.0",
  "zeroize",
 ]
 

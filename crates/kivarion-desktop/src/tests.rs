@@ -1486,3 +1486,87 @@ fn a_right_click_on_a_group_offers_its_commands(cx: &mut TestAppContext) {
     bench.answer("Move this item to the Recycle Bin?", 0, cx);
     assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().deleted(&work)));
 }
+
+#[gpui::test]
+fn the_database_is_locked_with_the_system(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let (tell, events) = futures::channel::mpsc::unbounded();
+    bench
+        .desk
+        .update_in(cx, |_, w, cx| Desk::heed(events, w, cx));
+    let waits = |answer: &std::sync::mpsc::Receiver<()>| {
+        answer.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty)
+    };
+
+    bench.desk.update(cx, |d, _| {
+        d.settings
+            .change(|v| v.lock_on_system_lock = false)
+            .unwrap();
+    });
+    let (leaving, answer) = crate::system::leaving();
+    tell.unbounded_send(leaving).ok().unwrap();
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_some()) && !waits(&answer));
+
+    bench.desk.update(cx, |d, _| {
+        d.settings.change(|v| v.lock_on_system_lock = true).unwrap();
+    });
+    bench.add("Mail", "first", cx);
+    bench
+        .desk
+        .update(cx, |d, cx| d.copy("first".into(), true, cx));
+    let (leaving, answer) = crate::system::leaving();
+    tell.unbounded_send(leaving).ok().unwrap();
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if !waits(&answer) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The system waited until the change was in the file.
+    assert!(!waits(&answer));
+    assert!(bench.read(cx, |d| d.browser.is_none() && d.notice.is_none()));
+    let left = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_ne!(left.as_deref(), Some("first"));
+    bench.unlock("123", cx);
+    assert_eq!(bench.titles(cx), ["Mail"]);
+}
+
+#[gpui::test]
+fn a_password_copied_from_its_field_is_cleared_too(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let keys = |key: &str| {
+        let with = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        format!("{with}-a {with}-{key}")
+    };
+    let clipboard = |cx: &mut VisualTestContext| {
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap_or_default()
+    };
+    cx.write_to_clipboard(ClipboardItem::new_string("theirs".into()));
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Password", "first", cx);
+    cx.simulate_keystrokes(&keys("c"));
+    assert_eq!(clipboard(cx), "theirs", "nothing from behind dots");
+    bench.desk.update_in(cx, |d, w, cx| {
+        let Some(Text::Line(line)) = d.editor().unwrap().input("Password") else {
+            panic!("a line")
+        };
+        line.update(cx, |line, cx| line.set_masked(false, w, cx));
+    });
+    for key in ["c", "x"] {
+        cx.simulate_keystrokes(&keys(key));
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), "first");
+        cx.executor().advance_clock(Duration::from_secs(31));
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), "");
+    }
+}

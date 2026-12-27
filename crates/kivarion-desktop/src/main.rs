@@ -20,6 +20,7 @@ mod settings;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod start;
+mod system;
 mod vault;
 mod view;
 

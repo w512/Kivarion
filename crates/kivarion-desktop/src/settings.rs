@@ -71,6 +71,8 @@ pub struct Values {
     /// Zero turns it off.
     pub auto_lock_minutes: u32,
     pub lock_on_focus_loss: bool,
+    /// When the computer sleeps or its screen is locked.
+    pub lock_on_system_lock: bool,
     /// Zero keeps a copied secret until the lock, or for 30 seconds after a
     /// lock on the way to another app.
     pub clipboard_seconds: u32,
@@ -96,6 +98,7 @@ impl Default for Values {
             generator: PasswordOptions::default(),
             auto_lock_minutes: 0,
             lock_on_focus_loss: false,
+            lock_on_system_lock: true,
             clipboard_seconds: 30,
             backup_depth: 3,
             reopen: true,

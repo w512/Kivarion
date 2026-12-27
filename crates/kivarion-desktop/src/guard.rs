@@ -5,7 +5,9 @@ use crate::{
     extra::date,
     model,
     settings::{self, Notice},
+    system::{self, Leaving},
 };
+use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// How long the lock waits for the queue.
 const WAIT: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(5);
+const SYSTEM: &str =
+    "The database was locked when the computer went to sleep or its screen was locked.";
 const IDLE: &str = "The database was locked after a period of inactivity.";
 
 /// The last input. One clock may stand still while the computer sleeps, the
@@ -80,6 +84,42 @@ impl Desk {
                 if going.is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+    }
+
+    pub fn watch_system(w: &Window, cx: &mut Context<Self>) {
+        let (watch, events) = system::watch();
+        Self::heed(events, w, cx);
+        // For as long as the desk itself is there.
+        cx.on_release(move |_, _| drop(watch)).detach();
+    }
+
+    pub fn heed(mut events: UnboundedReceiver<Leaving>, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |desk, cx| {
+            while let Some(leaving) = events.next().await {
+                let locked = desk.update_in(cx, |desk, w, cx| {
+                    let wanted = desk.settings.values().lock_on_system_lock;
+                    if wanted {
+                        desk.auto_lock(SYSTEM, w, cx);
+                    }
+                    wanted
+                });
+                match locked {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => break,
+                }
+                // A covered window is not drawn by itself, and would show the
+                // last picture for a moment once the screen is back.
+                system::redraw(cx.update(|w, _| system::view(w)).ok().flatten());
+                // The system may wait for the last write.
+                while desk.update(cx, |d, _| d.locking.is_some()).unwrap_or(false) {
+                    let soon = Duration::from_millis(20);
+                    cx.background_executor().timer(soon).await;
+                }
+                drop(leaving);
             }
         })
         .detach();

@@ -12,7 +12,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, TextDecoration, Textarea, TextareaState},
+    input::{self, Input, InputEvent, InputState, TextDecoration, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
@@ -312,6 +312,36 @@ impl Desk {
                         }
                     })),
             )
+    }
+
+    /// What is copied out of a shown secret is a secret too: it is marked and
+    /// cleared like one copied with the button. The field copies nothing from
+    /// behind dots.
+    fn copied_as_secret(
+        line: &Entity<InputState>,
+        input: Input,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let chosen = |line: &Entity<InputState>, cx: &App| {
+            let line = line.read(cx);
+            let text = line.selected_value().to_string();
+            (!text.is_empty() && !line.presentation().is_masked()).then_some(text)
+        };
+        let (copied, cut) = (line.clone(), line.clone());
+        div()
+            .capture_action(cx.listener(move |d, _: &input::Copy, _, cx| {
+                if let Some(text) = chosen(&copied, cx) {
+                    d.copy(text, true, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(move |_, _: &input::Cut, w, cx| {
+                // The field removes the text itself, then the copy is replaced.
+                if let Some(text) = chosen(&cut, cx) {
+                    cx.defer_in(w, |d, _, cx| d.copy(text, true, cx));
+                }
+            }))
+            .child(input)
     }
 
     /// Tidies a card number and an expiry date once the cursor leaves them.
@@ -866,10 +896,14 @@ impl Desk {
                         let colors = colors.collect();
                         line.update(cx, |line, cx| line.set_decorations(colors, cx));
                     }
-                    Input::new(line)
+                    let input = Input::new(line)
                         .aria_label(label)
-                        .when(slot.secret, Input::mask_toggle)
-                        .into_any_element()
+                        .when(slot.secret, Input::mask_toggle);
+                    if slot.secret {
+                        Self::copied_as_secret(line, input, cx).into_any_element()
+                    } else {
+                        input.into_any_element()
+                    }
                 }
                 Text::Area(area) => self.render_area(slot, area, label, cx).into_any_element(),
             })

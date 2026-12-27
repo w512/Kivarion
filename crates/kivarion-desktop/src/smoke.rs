@@ -6,6 +6,25 @@ use crate::{desk::Desk, edit::Text, look::Mode};
 use gpui::*;
 use std::time::{Duration, Instant};
 
+/// How often the window was drawn.
+pub static FRAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The window is off the screen, the system goes to sleep: the database is
+/// locked and the window drawn without it.
+#[cfg(target_os = "macos")]
+async fn sleep(desk: &Entity<Desk>, cx: &mut AsyncWindowContext) {
+    let count = || FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    if let Ok(Some(view)) = cx.update(|w, _| crate::system::view(w)) {
+        let before = count();
+        crate::system::pretend_sleep(&view);
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        let open = desk.read_with(cx, |d, _| d.browser.is_some());
+        println!("smoke: sleep, open {open}, frames {}", count() - before);
+    }
+}
+
 async fn frame(cx: &mut AsyncWindowContext) {
     let (tx, rx) = futures_channel();
     _ = cx.update(|w, _| {
@@ -94,6 +113,12 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             }
         };
         println!("smoke: {rows} rows after {:?}", begun.elapsed());
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("KIVARION_SMOKE_SLEEP").is_some() {
+            sleep(&desk, cx).await;
+            _ = cx.update(|_, cx| cx.quit());
+            return;
+        }
         if let Ok(title) = std::env::var("KIVARION_SMOKE_SHOW") {
             _ = desk.update_in(cx, |d, w, cx| {
                 let dark = std::env::var_os("KIVARION_SMOKE_DARK").is_some();
