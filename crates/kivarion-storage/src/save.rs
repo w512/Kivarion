@@ -8,7 +8,7 @@ use crate::{
     FileVersion, Probe, Stage, Target,
     backup::{RotationError, rotate_backups_with},
     lock::{LockError, SaveLock},
-    os::{during_exchange, exchange, file_id, id_at, sync_dir},
+    os::{during_exchange, exchange, file_id, id_at, sync_dir, wait_if_busy},
 };
 use std::{
     fs,
@@ -277,8 +277,14 @@ pub fn export(path: &Path, data: &[u8]) -> io::Result<()> {
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
     apply_saved_file_permissions(tmp.as_file(), original.as_ref())?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    let mut attempt = 0;
+    loop {
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if wait_if_busy(&e.error, &mut attempt) => tmp = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
 }
 
 #[cfg(test)]

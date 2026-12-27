@@ -61,6 +61,12 @@ mod unix {
         Some(file)
     }
 
+    /// Files that are open elsewhere can be replaced here, so nothing is
+    /// worth waiting for.
+    pub fn wait_if_busy(_: &io::Error, _: &mut u32) -> bool {
+        false
+    }
+
     pub fn sync_dir(path: &Path) -> io::Result<()> {
         match path.parent() {
             Some(dir) => fs::File::open(dir)?.sync_all(),
@@ -138,7 +144,9 @@ mod windows {
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_INVALID_PARAMETER, WAIT_TIMEOUT},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, WAIT_TIMEOUT,
+        },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo,
@@ -266,6 +274,25 @@ mod windows {
         Ok(())
     }
 
+    /// Whether to try a replacement again, after a pause. Antivirus and sync
+    /// programs open files for a moment, and so does another replacement. All
+    /// these errors leave both files under their own names.
+    pub fn wait_if_busy(error: &io::Error, attempt: &mut u32) -> bool {
+        const ERROR_UNABLE_TO_REMOVE_REPLACED: i32 = 1175;
+        const BUSY: [i32; 3] = [
+            ERROR_ACCESS_DENIED as i32,
+            ERROR_SHARING_VIOLATION as i32,
+            ERROR_UNABLE_TO_REMOVE_REPLACED,
+        ];
+        let busy = error.raw_os_error().is_some_and(|e| BUSY.contains(&e));
+        *attempt += 1;
+        if !busy || *attempt > 50 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        true
+    }
+
     fn replace_file(target: &Path, new: &Path, displaced: &Path) -> io::Result<()> {
         let (target, new, displaced) = (wide(target), wide(new), wide(displaced));
         // SAFETY: NUL-terminated paths that outlive the call; the rest is reserved.
@@ -300,7 +327,14 @@ mod windows {
         // A temporary file is marked as such, and the mark would stay.
         // SAFETY: a NUL-terminated path that outlives the call.
         unsafe { SetFileAttributesW(wide(a).as_ptr(), FILE_ATTRIBUTE_NORMAL) };
-        if let Err(error) = replace_file(b, a, &between) {
+        let mut attempt = 0;
+        let replaced = loop {
+            match replace_file(b, a, &between) {
+                Err(error) if wait_if_busy(&error, &mut attempt) => {}
+                result => break result,
+            }
+        };
+        if let Err(error) = replaced {
             if error.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
                 move_new(&between, b)?;
             }
@@ -371,6 +405,40 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(read_bytes(&a), b"second");
         assert!(!b.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_exchange_waits_for_a_file_that_is_briefly_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        let open = |path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap()
+        };
+        let held = open(&b);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        exchange(&a, &b).unwrap();
+        release.join().unwrap();
+        assert_eq!(read_bytes(&a), b"second");
+        assert_eq!(read_bytes(&b), b"first");
+
+        // One that stays open is an error, and nothing moves.
+        let held = open(&b);
+        assert!(exchange(&a, &b).is_err());
+        drop(held);
+        assert_eq!(read_bytes(&a), b"second");
+        assert_eq!(read_bytes(&b), b"first");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
