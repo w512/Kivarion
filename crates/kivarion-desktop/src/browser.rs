@@ -68,6 +68,7 @@ impl Browser {
         session: Arc<Session>,
         opened: Opened,
         status: SaveStatus,
+        collapsed: HashSet<String>,
         w: &mut Window,
         cx: &mut Context<Desk>,
     ) -> Self {
@@ -99,7 +100,6 @@ impl Browser {
                 });
             }
         });
-        let collapsed = HashSet::new();
         Self {
             lines: model::lines(&opened.groups, &collapsed),
             _watch: crate::save::watch(&session, w, cx),
@@ -263,6 +263,17 @@ impl Browser {
         self.lines = model::lines(&self.groups, &self.collapsed);
     }
 
+    #[cfg(test)]
+    pub fn shown(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Leaves out groups deleted since.
+    fn collapsed(&self) -> impl Iterator<Item = &str> {
+        let ids = self.groups.iter().map(|g| g.id.as_str());
+        ids.filter(|id| self.collapsed.contains(*id))
+    }
+
     /// Line 0 is "All Entries".
     fn group_line(&self) -> usize {
         self.group.as_ref().map_or(0, |id| {
@@ -316,6 +327,20 @@ impl Desk {
         });
     }
 
+    pub fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        browser.toggle(id);
+        if let Some(root) = browser.groups.first() {
+            // Only a convenience for the next time.
+            _ = self
+                .settings
+                .change(|values| values.keep_collapsed(&root.id, browser.collapsed()));
+        }
+        cx.notify();
+    }
+
     fn group_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(browser) = &mut self.browser else {
             return;
@@ -330,8 +355,7 @@ impl Desk {
             } = browser.lines[at];
             if folder && open == (key == "left") {
                 let id = browser.groups[index].id.clone();
-                browser.toggle(&id);
-                cx.notify();
+                self.toggle_group(&id, cx);
             }
             cx.stop_propagation();
         } else if let Some(next) = step(key, Some(line), browser.lines.len() + 1) {
@@ -462,9 +486,8 @@ impl Desk {
                                 )
                                 .on_click(cx.listener(move |d, _, _, cx| {
                                     cx.stop_propagation();
-                                    if let (Some(b), Some(id)) = (&mut d.browser, &toggle) {
-                                        b.toggle(id);
-                                        cx.notify();
+                                    if let Some(id) = &toggle {
+                                        d.toggle_group(id, cx);
                                     }
                                 }))
                         },

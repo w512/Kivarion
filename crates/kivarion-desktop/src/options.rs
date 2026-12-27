@@ -303,6 +303,13 @@ impl Desk {
                     }
                 },
                 cx,
+            ))
+            .child(Self::toggle(
+                "groups",
+                "Remember collapsed groups",
+                values.remember_groups,
+                Values::set_remember_groups,
+                cx,
             ));
         let done = h_flex().pt_2().child(div().flex_1()).child(
             Button::new("close-settings")

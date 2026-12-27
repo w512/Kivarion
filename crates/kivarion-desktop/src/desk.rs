@@ -239,7 +239,10 @@ impl Desk {
         match session.save_status() {
             Ok(status) => {
                 session.set_backup_depth(self.settings.values().backups());
-                let mut browser = Browser::new(session, opened, status, w, cx);
+                let ids = || opened.groups.iter().map(|g| g.id.as_str());
+                let root = ids().next().unwrap_or_default();
+                let collapsed = self.settings.values().collapsed(root, ids());
+                let mut browser = Browser::new(session, opened, status, collapsed, w, cx);
                 browser.order = self.settings.values().order;
                 let last = self.file.clone().filter(|_| self.settings.values().reopen);
                 if last.is_some() && last != self.settings.values().last_database {

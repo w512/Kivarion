@@ -1,12 +1,15 @@
 //! What the client remembers between runs. Never a secret: paths, dates and
-//! choices only.
+//! choices only. What is kept of a tree of groups cannot be read without the
+//! database itself.
 use crate::{
     look::{Accent, Appearance, Mode},
     model::Order,
 };
 use kivarion_core::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
 };
@@ -21,6 +24,27 @@ pub struct Notice {
     pub recovery: Option<PathBuf>,
     pub date_ms: i64,
     pub reason: String,
+}
+
+/// The collapsed groups of one database. No name, path or identifier of it is
+/// kept, only digests that take the opened database to be recognized.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Tree {
+    database: String,
+    collapsed: Vec<String>,
+}
+
+/// How many databases have their groups remembered.
+const TREES: usize = 30;
+
+fn digest(root: &str, group: &str) -> String {
+    let mut hash = Sha256::new();
+    for part in ["kivarion groups", root, group] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    let bytes = hash.finalize();
+    bytes[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +79,9 @@ pub struct Values {
     pub last_database: Option<PathBuf>,
     /// The height given to the notes by hand, in units of the text size.
     pub notes_height: Option<f32>,
+    pub remember_groups: bool,
+    /// The database changed last comes first.
+    trees: Vec<Tree>,
     notices: Vec<Notice>,
 }
 
@@ -74,6 +101,8 @@ impl Default for Values {
             reopen: true,
             last_database: None,
             notes_height: None,
+            remember_groups: true,
+            trees: vec![],
             notices: vec![],
         }
     }
@@ -107,6 +136,48 @@ impl Values {
 
     pub fn backups(&self) -> u32 {
         self.backup_depth.clamp(1, 20)
+    }
+
+    /// Those of `groups` that were collapsed in the database with this root.
+    pub fn collapsed<'a>(
+        &self,
+        root: &str,
+        groups: impl Iterator<Item = &'a str>,
+    ) -> HashSet<String> {
+        let database = digest(root, "");
+        let Some(tree) = self.trees.iter().find(|t| t.database == database) else {
+            return HashSet::new();
+        };
+        groups
+            .filter(|id| tree.collapsed.contains(&digest(root, id)))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn keep_collapsed<'a>(&mut self, root: &str, groups: impl Iterator<Item = &'a str>) {
+        if !self.remember_groups {
+            return;
+        }
+        let database = digest(root, "");
+        self.trees.retain(|t| t.database != database);
+        let mut collapsed: Vec<_> = groups.map(|id| digest(root, id)).collect();
+        if !collapsed.is_empty() {
+            // Their order in the tree says nothing then.
+            collapsed.sort();
+            let tree = Tree {
+                database,
+                collapsed,
+            };
+            self.trees.insert(0, tree);
+            self.trees.truncate(TREES);
+        }
+    }
+
+    pub fn set_remember_groups(&mut self, on: bool) {
+        self.remember_groups = on;
+        if !on {
+            self.trees.clear();
+        }
     }
 }
 
@@ -243,6 +314,31 @@ mod tests {
         assert_eq!(Settings::at(folder).values().auto_lock(), 0);
         let aside = dir.path().join("new/folder/settings.damaged.json");
         assert_eq!(std::fs::read(aside).unwrap(), b"{");
+    }
+
+    #[test]
+    fn collapsed_groups_are_kept_without_naming_them() {
+        let mut values = super::Values::default();
+        values.keep_collapsed("root", ["bank", "work"].into_iter());
+        let all = || ["root", "bank", "mail", "work"].into_iter();
+        assert_eq!(
+            values.collapsed("root", all()),
+            ["bank".to_owned(), "work".to_owned()].into()
+        );
+        assert!(values.collapsed("other", all()).is_empty());
+        let text = serde_json::to_string(&values).unwrap();
+        assert!(!text.contains("bank") && !text.contains("root"), "{text}");
+
+        values.keep_collapsed("root", std::iter::empty());
+        assert!(values.trees.is_empty());
+        for n in 0..40 {
+            values.keep_collapsed(&n.to_string(), ["bank"].into_iter());
+        }
+        assert_eq!(values.trees.len(), super::TREES);
+        assert_eq!(values.collapsed("39", all()).len(), 1);
+        values.set_remember_groups(false);
+        values.keep_collapsed("root", ["bank"].into_iter());
+        assert!(values.trees.is_empty());
     }
 
     #[test]

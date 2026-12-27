@@ -1246,3 +1246,37 @@ fn a_password_is_colored_while_it_is_typed(cx: &mut TestAppContext) {
     bench.type_in("UserName", "aB1!", cx);
     assert!(colored("UserName", cx).is_empty());
 }
+
+#[gpui::test]
+fn collapsed_groups_stay_collapsed_after_a_restart(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let folder = bench.dir.path().join("settings");
+    let restart = |cx: &mut VisualTestContext| {
+        cx.dispatch_action(Lock);
+        cx.run_until_parked();
+        let settings = Settings::at(Some(folder.clone()));
+        bench.desk.update(cx, |d, _| d.settings = settings);
+        bench.unlock("123", cx);
+    };
+    let shown =
+        |cx: &mut VisualTestContext| bench.read(cx, |d| d.browser.as_ref().unwrap().shown());
+    restart(cx);
+    let all = shown(cx);
+    assert!(all > 1, "groups below the root");
+    let file = bench.dir.path().join("Example.kdbx");
+    let before = std::fs::read(&file).unwrap();
+
+    let root = bench.read(cx, |d| d.browser.as_ref().unwrap().groups[0].id.clone());
+    bench.desk.update(cx, |d, cx| d.toggle_group(&root, cx));
+    assert_eq!(shown(cx), 1);
+    restart(cx);
+    assert_eq!(shown(cx), 1);
+    // The database is not written for it, and the settings do not name it.
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let text = std::fs::read_to_string(folder.join("settings.json")).unwrap();
+    assert!(text.contains("collapsed") && !text.contains(&root));
+
+    bench.desk.update(cx, |d, cx| d.toggle_group(&root, cx));
+    restart(cx);
+    assert_eq!(shown(cx), all);
+}
