@@ -7,7 +7,8 @@ let package = Package(
     products: [.executable(name: "Kivarion", targets: ["KivarionApp"]), .library(name: "KivarionNative", targets: ["KivarionNative"])],
     targets: [
         .binaryTarget(name: "kivarion_ffiFFI", path: "Generated/kivarion_ffiFFI.xcframework"),
-        .target(name: "KivarionNative", dependencies: ["kivarion_ffiFFI"]),
+        .target(name: "KivarionUpdater"),
+        .target(name: "KivarionNative", dependencies: ["kivarion_ffiFFI", "KivarionUpdater"]),
         .executableTarget(name: "KivarionApp", dependencies: ["KivarionNative"]),
         .testTarget(name: "KivarionNativeTests", dependencies: ["KivarionNative"])
     ]

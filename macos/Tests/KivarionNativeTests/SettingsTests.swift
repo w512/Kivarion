@@ -95,6 +95,79 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    private final class FakeUpdates: Updates {
+        var automatic = false
+        var checks = 0
+        func check() { checks += 1 }
+    }
+
+    func testUpdatesWaitForTheVault() async throws {
+        let previous = NSApp.mainMenu
+        let windows = NSApp.windowsMenu
+        let delegate = NativeApplication(model: model)
+        defer {
+            delegate.stopWatching()
+            delegate.window?.orderOut(nil)
+            NSApp.mainMenu = previous
+            NSApp.windowsMenu = windows
+        }
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let item = try XCTUnwrap(
+            NSApp.mainMenu?.items.first?.submenu?.items.first { $0.title == "Check for Updates…" })
+        // Sparkle is only in the packaged app.
+        XCTAssertNil(model.updates)
+        XCTAssertFalse(delegate.validateMenuItem(item))
+        let updates = FakeUpdates()
+        model.updates = updates
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        XCTAssertTrue(NSApp.sendAction(item.action!, to: item.target, from: item))
+        XCTAssertEqual(updates.checks, 1)
+
+        func install() async -> Bool {
+            await withCheckedContinuation { next in delegate.quitForUpdate { next.resume(returning: $0) } }
+        }
+        // Changes that are in no file: staying cancels the update.
+        let file = folder.appendingPathComponent("vault.kdbx")
+        model.create("Vault", password: "123")
+        try await settle()
+        model.exitDecision = { .cancel }
+        let cancelled = await install()
+        XCTAssertFalse(cancelled)
+        XCTAssertNotNil(model.info)
+        XCTAssertFalse(model.covered)
+
+        // An open dialog is never closed behind the person's back.
+        model.exitDecision = { XCTFail("no exit question expected"); return .cancel }
+        model.showSettings = true
+        let blocked = await install()
+        XCTAssertFalse(blocked)
+        XCTAssertNotNil(model.error)
+        model.showSettings = false
+
+        // A change still in the queue is in the file before the update goes on.
+        model.saveCopy(file)
+        await model.copyTask?.value
+        let root = try XCTUnwrap(model.groups.first?.id)
+        _ = try model.session?.saveEntry(id: nil, parent: root, fields: ["Title": "Last change"])
+        model.changed(group: root)
+        let accepted = await install()
+        XCTAssertTrue(accepted)
+        XCTAssertNil(model.info)
+        model.selectFile(file)
+        model.password = "123"
+        model.unlock()
+        await model.openTask?.value
+        await model.listTask?.value
+        XCTAssertEqual(model.rows.map(\.title), ["Last change"])
+        model.lock()
+
+        updates.automatic = true
+        _ = await model.forgetSavedData(reset: false)
+        XCTAssertTrue(updates.automatic)
+        _ = await model.forgetSavedData(reset: true)
+        XCTAssertFalse(updates.automatic)
+    }
+
     func testLastDatabaseIsOfferedAtTheNextStart() async throws {
         let previous = NSApp.mainMenu
         let windows = NSApp.windowsMenu

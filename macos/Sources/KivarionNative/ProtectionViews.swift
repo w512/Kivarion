@@ -48,6 +48,7 @@ struct SettingsView: View {
     @State private var system = true
     @State private var clipboard = 30
     @State private var siteIcons = false
+    @State private var updates = false
     @State private var result: String?
 
     var body: some View {
@@ -91,6 +92,12 @@ struct SettingsView: View {
                     Text(
                         "When you request an icon, Kivarion sends the site domain (for example, example.com) to icon.horse."
                     ).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if model.updates != nil {
+                        Toggle("Check for updates automatically", isOn: $updates)
+                        Text(
+                            "Once a day, Kivarion asks GitHub for the latest version. GitHub sees your IP address and the installed version, nothing about your databases."
+                        ).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     Divider()
                     Text("Saved data").font(.headline).accessibilityAddTraits(.isHeader)
                     Text(
@@ -154,6 +161,7 @@ struct SettingsView: View {
         .onChange(of: system) { model.preferences.lockOnSystemLock = $0 }
         .onChange(of: clipboard) { model.preferences.clipboardSeconds = $0 }
         .onChange(of: siteIcons) { model.preferences.downloadSiteIcons = $0 }
+        .onChange(of: updates) { model.updates?.automatic = $0 }
     }
 
     private func forget(_ reset: Bool) {
@@ -188,5 +196,6 @@ struct SettingsView: View {
         system = model.preferences.lockOnSystemLock
         clipboard = model.preferences.clipboardSeconds
         siteIcons = model.preferences.downloadSiteIcons
+        updates = model.updates?.automatic ?? false
     }
 }

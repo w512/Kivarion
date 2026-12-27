@@ -403,7 +403,10 @@ extension VaultModel {
         touchIDEnabled=false
         keyFile=nil
         preferences.forgetDatabases()
-        if reset { preferences.resetSettings() }
+        if reset {
+            preferences.resetSettings()
+            updates?.automatic = false
+        }
         layoutRevision += 1
         preferencesChanged()
         return removed

@@ -53,6 +53,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
         self.window = window
         watchSystem()
         show()
+        startUpdates()
     }
 
     private func watchSystem() {
@@ -95,7 +96,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
         observers = []
     }
 
-    @objc private func show() {
+    @objc func show() {
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -247,6 +248,7 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
         {
             return false
         }
+        if item.action == #selector(checkForUpdates) { return model.updates != nil && !model.opening }
         if item.action == #selector(copyUserName) || item.action == #selector(copyPassword) {
             return model.detail != nil && model.draft == nil
         }
@@ -274,6 +276,9 @@ public final class NativeApplication: NSObject, NSApplicationDelegate, NSWindowD
         app.addItem(
             withTitle: "About Kivarion",
             action: #selector(about), keyEquivalent: ""
+        ).target = self
+        app.addItem(
+            withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: ""
         ).target = self
         app.addItem(
             withTitle: "Open Source Licenses…", action: #selector(showLicenses), keyEquivalent: ""

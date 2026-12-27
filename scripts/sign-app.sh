@@ -57,8 +57,15 @@ cat > "$work/entitlements.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# Sparkle comes with an ad hoc signature. Its helpers have to be of the same
+# team as the app, signed from the inside out.
+framework="$bundle/Contents/Frameworks/Sparkle.framework"
+for item in "$framework"/Versions/B/{XPCServices/*.xpc,Autoupdate,Updater.app} "$framework"; do
+    codesign --force --options runtime --timestamp --preserve-metadata=entitlements \
+        --sign "$SIGN_IDENTITY" "$item"
+done
 cp "$PROVISION_PROFILE" "$bundle/Contents/embedded.provisionprofile"
 codesign --force --options runtime --timestamp --entitlements "$work/entitlements.plist" \
     --sign "$SIGN_IDENTITY" "$bundle"
-codesign --verify --strict "$bundle"
+codesign --verify --deep --strict "$bundle"
 echo "$PWD/$bundle ($app_id, keychain group $group)"

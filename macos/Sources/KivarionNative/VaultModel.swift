@@ -49,6 +49,8 @@ final class VaultModel: ObservableObject {
     @Published var focusSearch = 0
     private var selectionBeforeSearch: String?
     private(set) var session: VaultSession?
+    /// Nil when this copy cannot update itself.
+    var updates: (any Updates)?
     let preferences: Preferences
     let biometrics: BiometricStore
     let clipboard: SecretClipboard

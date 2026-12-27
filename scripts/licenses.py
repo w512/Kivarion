@@ -102,6 +102,10 @@ def main(destination):
                             license=package["license"].replace("/", " OR "),
                             url=package["repository"] or f"https://crates.io/crates/{name}",
                             text=note + texts(package)))
+    # sparkle-macos.sh compares this notice with the one of the pinned release.
+    sparkle = re.search(r"^version=(.+)$", Path("scripts/sparkle-macos.sh").read_text(), re.M)[1]
+    entries.append(dict(name="Sparkle", version=sparkle, license="MIT", url="https://sparkle-project.org",
+                        text=(STORED / "Sparkle.txt").read_text(encoding="utf-8").strip("\n")))
     entries.sort(key=lambda e: (e["name"].lower(), e["version"]))
     version = output("plutil", "-extract", "CFBundleShortVersionString", "raw", "macos/Resources/Info.plist").strip()
     entries.insert(0, dict(name="Kivarion", version=version, license="GPL-3.0-only",

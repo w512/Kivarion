@@ -3,6 +3,9 @@
 
     SIGN_IDENTITY=… PROVISION_PROFILE=… NOTARY_PROFILE=… python3 scripts/release-macos.py
 
+The disk image, its checksum and the signed Sparkle feed end up in
+target/release-<version>-<build>/assets.
+
 --resume continues an interrupted run of the same build number.
 --local stops before Apple: a signed disk image for checks on this Mac.
 """
@@ -21,7 +24,8 @@ os.chdir(Path(__file__).resolve().parents[1])
 APP = Path("target/Kivarion.app")
 INFO = plistlib.loads(Path("macos/Resources/Info.plist").read_bytes())
 VERSION, BUILD = INFO["CFBundleShortVersionString"], INFO["CFBundleVersion"]
-IMAGE = f"Kivarion-{VERSION}.dmg"
+IMAGE = f"Kivarion-{VERSION}-universal.dmg"
+FRAMEWORK = APP / "Contents/Frameworks/Sparkle.framework"
 
 
 def run(*command):
@@ -42,8 +46,9 @@ def check_signature(path):
     info = signature(path)
     if "Authority=Developer ID Application:" not in info or "Timestamp=" not in info:
         raise SystemExit(f"{path} has no timestamped Developer ID signature")
-    if path == APP and "(runtime)" not in info:
-        raise SystemExit("The hardened runtime is off")
+    if path.suffix != ".dmg" and "(runtime)" not in info:
+        raise SystemExit(f"The hardened runtime is off in {path}")
+    return re.search(r"^TeamIdentifier=(.+)$", info, re.M)[1]
 
 
 def code_hashes(path):
@@ -112,7 +117,11 @@ def main():
     built = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     if (built["CFBundleShortVersionString"], built["CFBundleVersion"]) != (VERSION, BUILD):
         raise SystemExit(f"{APP} is another version")
-    check_signature(APP)
+    team = check_signature(APP)
+    helpers = FRAMEWORK / "Versions/Current"
+    for part in [FRAMEWORK, helpers / "Autoupdate", helpers / "Updater.app", *helpers.glob("XPCServices/*.xpc")]:
+        if check_signature(part) != team:
+            raise SystemExit(f"{part} is signed by another team")
     if not args.local:
         archive = state / "app.zip"
         if not (state / "app.json").exists():
@@ -125,10 +134,19 @@ def main():
     if not args.local:
         notarize(state, "dmg", image, image)
     run("python3", "scripts/check-dmg-macos.py", image, *([] if args.local else ["--notarized"]))
-    (state / f"{IMAGE}.sha256").write_text(f"{digest(image)}  {IMAGE}\n")
-    print(f"\nKivarion {VERSION} ({BUILD}): {image}")
+    checksum = state / f"{IMAGE}.sha256"
+    checksum.write_text(f"{digest(image)}  {IMAGE}\n")
+    # The feed signs the final bytes, with the ticket attached.
+    run("python3", "scripts/appcast-macos.py", image)
+    run("python3", "scripts/check-sparkle-macos.py", state / "appcast.xml")
     if args.local:
-        print("Not notarized. For checks on this Mac only.")
+        print(f"\nKivarion {VERSION} ({BUILD}): {image}\nNot notarized. For checks on this Mac only.")
+        return
+    assets = state / "assets"
+    assets.mkdir(exist_ok=True)
+    for file in (image, checksum, state / "appcast.xml"):
+        shutil.copy2(file, assets)
+    print(f"\nKivarion {VERSION} ({BUILD}): {assets}\nNothing was published.")
 
 
 if __name__ == "__main__":

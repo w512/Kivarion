@@ -13,6 +13,10 @@ struct KivarionApp {
             print(NativeApplication.keychainStorage)
             return
         }
+        if CommandLine.arguments.contains("--updater-probe") {
+            print(NativeApplication.canUpdate() ? "updater: ok" : "updater: FAIL")
+            return
+        }
         let app = NSApplication.shared
         let delegate = NativeApplication()
         app.delegate = delegate

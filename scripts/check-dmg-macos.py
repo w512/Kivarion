@@ -45,8 +45,9 @@ with tempfile.TemporaryDirectory(prefix="kivarion-install-") as directory:
         run("spctl", "-a", "-t", "open", "--context", "context:primary-signature", "-vv", image)
         run("syspolicy_check", "distribution", app)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    expect(image.name == f"Kivarion-{info['CFBundleShortVersionString']}.dmg", "the version differs from the file name")
+    expect(image.name == f"Kivarion-{info['CFBundleShortVersionString']}-universal.dmg", "the version differs from the file name")
     expect(info["CFBundleIdentifier"] == "us.blokhin.kivarion", "wrong bundle identifier")
+    expect((app / "Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate").exists(), "no Sparkle")
     components = json.loads((app / "Contents/Resources/Licenses.json").read_text())
     expect(len(components) > 1 and all(c["text"] for c in components), "no license texts")
     program = app / "Contents/MacOS" / info["CFBundleExecutable"]
@@ -55,6 +56,10 @@ with tempfile.TemporaryDirectory(prefix="kivarion-install-") as directory:
     result = output(program, "--keychain-selftest")
     print(result)
     expect("FAIL" not in result and "add: ok" in result and "refused" in result, "keychain self-test")
+    # The hardened runtime refuses a framework of another team.
+    updater = output(program, "--updater-probe")
+    print(updater)
+    expect(updater == "updater: ok", "Sparkle does not load in the signed app")
     rosetta = subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode == 0
     if rosetta:
         expect(output("arch", "-x86_64", program, "--keychain-probe"), "the Intel build does not start")
