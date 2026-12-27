@@ -38,7 +38,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/package-windows.ps1
-      - uses: actions/upload-artifact@v7
+      # Also after a failed trial, to look into it. A draft needs both jobs to pass.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
           name: kivarion-${{ runner.os }}
           path: target/dist/*

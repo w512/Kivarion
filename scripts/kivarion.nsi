@@ -1,12 +1,13 @@
 ; Installs for the current user, without administrator rights. The folder, the
 ; names and the registry key are those of Kivarion 1.8, so that this version
 ; takes its place. Settings and databases are never touched.
+; Paths have backslashes: the compiler on Windows finds no files with others.
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Kivarion"
 Name "Kivarion"
-OutFile "${ROOT}/target/dist/Kivarion-${VERSION}-x64-setup.exe"
+OutFile "${ROOT}\target\dist\Kivarion-${VERSION}-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Kivarion"
 InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
 RequestExecutionLevel user
@@ -17,8 +18,8 @@ VIAddVersionKey "FileDescription" "Kivarion Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Nick Blokhin"
-!define MUI_ICON "${ROOT}/crates/kivarion-desktop/assets/icon.ico"
-!define MUI_UNICON "${ROOT}/crates/kivarion-desktop/assets/icon.ico"
+!define MUI_ICON "${ROOT}\crates\kivarion-desktop\assets\icon.ico"
+!define MUI_UNICON "${ROOT}\crates\kivarion-desktop\assets\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Kivarion.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -50,8 +51,8 @@ VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Nick Blokhin"
 Section "Kivarion"
     !insertmacro WaitForExit
     SetOutPath "$INSTDIR"
-    File "/oname=Kivarion.exe" "${ROOT}/target/release/kivarion-desktop.exe"
-    File "${ROOT}/target/Licenses.json"
+    File "/oname=Kivarion.exe" "${ROOT}\target\release\kivarion-desktop.exe"
+    File "${ROOT}\target\Licenses.json"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\Kivarion.lnk" "$INSTDIR\Kivarion.exe"
     WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Kivarion"
