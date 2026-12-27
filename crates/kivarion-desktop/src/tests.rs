@@ -3,7 +3,10 @@ use crate::{
     EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, bind, desk::Desk, edit::Text,
     extra::Panel, guard::Activity, settings::Settings, view::View,
 };
-use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    TestAppContext, VisualTestContext, point, px,
+};
 use gpui_component::Root;
 use kivarion_core::{Action, IconChoice, Problem, Session};
 use std::{path::PathBuf, time::Duration};
@@ -1118,4 +1121,128 @@ fn attachments_are_viewed_without_leaving_files_behind(cx: &mut TestAppContext) 
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
     assert_eq!(bench.read(cx, |d| d.dialogs), 0);
+}
+
+#[gpui::test]
+fn part_of_the_notes_is_selected_and_copied(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Mail", cx);
+    bench.type_in("Notes", "first second third", cx);
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+
+    let bounds = cx.debug_bounds("notes").expect("the notes on screen");
+    let start = bounds.origin + point(px(1.), bounds.size.height / 2.);
+    let end = start + point(px(60.), px(0.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let copied = copied.unwrap_or_default();
+    assert!(!copied.is_empty() && copied.len() < 18, "{copied:?}");
+    assert!("first second third".starts_with(&copied), "{copied:?}");
+}
+
+#[gpui::test]
+fn the_notes_follow_their_text_and_the_pointer(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let bounds = |cx: &mut VisualTestContext| cx.debug_bounds("area-Notes").expect("notes");
+    let height = |cx: &mut VisualTestContext| f32::from(bounds(cx).size.height);
+    let drag = |by: f32, cx: &mut VisualTestContext| {
+        let from = bounds(cx).bottom_center();
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        for step in [by / 2., by] {
+            cx.simulate_mouse_move(from + point(px(0.), px(step)), Some(left), none);
+        }
+        cx.simulate_mouse_up(from + point(px(0.), px(by)), left, none);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    let edit = |cx: &mut VisualTestContext| {
+        cx.dispatch_action(NewEntry);
+        cx.run_until_parked();
+    };
+    let kept = |cx: &mut VisualTestContext| bench.read(cx, |d| d.settings.values().notes_height);
+
+    edit(cx);
+    let short = height(cx);
+    bench.type_in("Notes", &"line\n".repeat(8), cx);
+    let grown = height(cx);
+    assert!(grown > short * 1.5, "{short} {grown}");
+    bench.type_in("Notes", &"line\n".repeat(40), cx);
+    let most = height(cx);
+    assert!(most > grown && most < short * 6., "{most}");
+
+    // By hand it can be lower than its text, and is remembered.
+    drag(-120., cx);
+    let lower = height(cx);
+    assert!((most - 120. - lower).abs() < 6., "{most} {lower}");
+    assert!(kept(cx).is_some());
+    drag(-2000., cx);
+    assert!(height(cx) >= 60. && height(cx) < short, "{}", height(cx));
+    drag(150., cx);
+    let wanted = height(cx);
+
+    // The next one opens at that height at least.
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    edit(cx);
+    assert!((height(cx) - wanted).abs() < 2., "{wanted} {}", height(cx));
+
+    // A double click gives it back to the text.
+    let edge = bounds(cx).bottom_center();
+    bench.read(cx, |d| {
+        assert!(d.browser.as_ref().unwrap().editor.is_some())
+    });
+    cx.simulate_event(MouseDownEvent {
+        position: edge,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: edge,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(kept(cx).is_none());
+    assert!((height(cx) - short).abs() < 2.);
+}
+
+#[gpui::test]
+fn a_password_is_colored_while_it_is_typed(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let colored = |name: &str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        bench.desk.update(cx, |d, cx| {
+            let Some(Text::Line(line)) = d.editor().unwrap().input(name) else {
+                panic!("a line")
+            };
+            let line = line.read(cx);
+            let ranges = line.decorations().iter().map(|part| part.range.clone());
+            ranges.collect::<Vec<_>>()
+        })
+    };
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Password", "aB1!", cx);
+    assert_eq!(colored("Password", cx), [1..2, 2..3, 3..4]);
+    bench.type_in("Password", "Zz", cx);
+    // More text at the end takes its colours too.
+    assert_eq!(colored("Password", cx), [1..2, 2..3, 3..4, 4..5]);
+    bench.type_in("UserName", "aB1!", cx);
+    assert!(colored("UserName", cx).is_empty());
 }

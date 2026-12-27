@@ -53,6 +53,8 @@ pub struct Values {
     pub backup_depth: u32,
     pub reopen: bool,
     pub last_database: Option<PathBuf>,
+    /// The height given to the notes by hand, in units of the text size.
+    pub notes_height: Option<f32>,
     notices: Vec<Notice>,
 }
 
@@ -71,6 +73,7 @@ impl Default for Values {
             backup_depth: 3,
             reopen: true,
             last_database: None,
+            notes_height: None,
             notices: vec![],
         }
     }
@@ -96,6 +99,10 @@ impl Values {
 
     pub fn clipboard(&self) -> u32 {
         self.clipboard_seconds.min(600)
+    }
+
+    pub fn notes_height(&self) -> Option<f32> {
+        self.notes_height.map(|height| height.clamp(3., 80.))
     }
 
     pub fn backups(&self) -> u32 {

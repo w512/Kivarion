@@ -2,7 +2,7 @@
 //! how long that took. Never takes the focus.
 //!
 //!     KIVARION_SMOKE_PASSWORD=123 kivarion-desktop copy.kdbx
-use crate::{desk::Desk, look::Mode};
+use crate::{desk::Desk, edit::Text, look::Mode};
 use gpui::*;
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,17 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 d.toggle_generator(cx);
             });
             picture("edited", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                if let Some(Text::Line(line)) = d.editor().and_then(|e| e.input("Password")) {
+                    // Only the field changes, not the draft.
+                    line.update(cx, |line, cx| {
+                        line.set_value("K$X4mJ^7!L]c<_Zo?aP0Ilh", w, cx);
+                        line.set_masked(false, w, cx);
+                    });
+                    cx.notify();
+                }
+            });
+            picture("typed", cx).await;
             _ = desk.update_in(cx, |d, w, cx| d.settle(w, cx, |_, _, _| {}));
             _ = desk.update_in(cx, |d, w, cx| {
                 let Some(browser) = &mut d.browser else {

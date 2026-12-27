@@ -393,12 +393,11 @@ fn kinds(text: &str) -> Vec<(std::ops::Range<usize>, Kind)> {
     runs
 }
 
-/// A password with capitals, digits and symbols in colours of their own, so
-/// that I and l or O and 0 are not taken for each other.
-pub fn password(text: impl Into<SharedString>, cx: &App) -> StyledText {
-    let text = text.into();
+/// Capitals, digits and symbols of a password in colours of their own, so that
+/// I and l or O and 0 are not taken for each other.
+pub fn password_colors(text: &str, cx: &App) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let dark = cx.theme().is_dark();
-    let colored = kinds(&text).into_iter().filter_map(|(range, kind)| {
+    let colored = kinds(text).into_iter().filter_map(|(range, kind)| {
         let color = match (kind, dark) {
             (Kind::Plain, _) => return None,
             (Kind::Upper, false) => 0x15803d,
@@ -410,7 +409,12 @@ pub fn password(text: impl Into<SharedString>, cx: &App) -> StyledText {
         };
         Some((range, HighlightStyle::color(rgb(color).into())))
     });
-    let colored: Vec<_> = colored.collect();
+    colored.collect()
+}
+
+pub fn password(text: impl Into<SharedString>, cx: &App) -> StyledText {
+    let text = text.into();
+    let colored = password_colors(&text, cx);
     StyledText::new(text).with_highlights(colored)
 }
 

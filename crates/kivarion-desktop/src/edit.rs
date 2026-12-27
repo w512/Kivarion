@@ -12,13 +12,13 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, TextDecoration, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit_assets::IconName as Symbol;
 use kivarion_core::{Action, Detail};
-use std::{path::PathBuf, rc::Rc};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 use zeroize::Zeroizing;
 
 /// One line, or text where line breaks have to survive.
@@ -34,8 +34,24 @@ struct Slot {
     name: String,
     secret: bool,
     text: Text,
+    /// Given by hand while this editor is open; otherwise the text decides.
+    height: Option<Rems>,
     _typing: Subscription,
 }
+
+/// The lower edge of a text area while it is being dragged.
+struct Stretch(usize);
+
+impl Render for Stretch {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// A text area follows its text between these numbers of lines.
+const ROWS: (usize, usize) = (4, 20);
+/// The least height by hand: a line or two and the edges.
+const LEAST: f32 = 4.5;
 
 pub struct Editor {
     pub draft: Draft,
@@ -118,7 +134,11 @@ impl Editor {
                 .map_or("", |f| f.placeholder)
         };
         let (text, typing) = if !secret && (name == "Notes" || value.contains('\n')) {
-            let area = cx.new(|cx| TextareaState::new(w, cx).default_value(value));
+            let area = cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(ROWS.0, ROWS.1)
+                    .default_value(value)
+            });
             let typing = cx.subscribe_in(&area, w, move |desk, area, event, w, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = area.read(cx).value().to_string();
@@ -149,6 +169,7 @@ impl Editor {
             name,
             secret,
             text,
+            height: None,
             _typing: typing,
         }
     }
@@ -201,6 +222,96 @@ impl Desk {
             editor.draft.set(&name, value);
             cx.notify();
         }
+    }
+
+    /// Follows the pointer, or the text again without a height. That of the
+    /// notes is kept for the entries edited later.
+    fn stretch(&mut self, id: usize, height: Option<Rems>, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor() else { return };
+        let Some(slot) = editor.slots.iter_mut().find(|slot| slot.id == id) else {
+            return;
+        };
+        let height = height.map(|height| rems(height.0.max(LEAST)));
+        if height.is_some() != slot.height.is_some()
+            && let Text::Area(area) = &slot.text
+        {
+            // One line is the least a field asks for; given more, it fills it.
+            let (least, most) = if height.is_some() { (1, 1) } else { ROWS };
+            area.update(cx, |area, cx| area.set_auto_grow(least, most, cx));
+        }
+        slot.height = height;
+        if slot.name == "Notes" {
+            // Once the pointer rests, not on every move of it.
+            self.stretching = Some(cx.spawn(async move |desk, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                _ = desk.update(cx, |desk, _| {
+                    // Only a convenience for the next entry.
+                    _ = desk
+                        .settings
+                        .change(|values| values.notes_height = height.map(|height| height.0));
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn render_area(
+        &self,
+        slot: &Slot,
+        area: &Entity<TextareaState>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = slot.id;
+        let kept = self.settings.values().notes_height();
+        let kept = kept.filter(|_| slot.name == "Notes" && slot.height.is_none());
+        let grip = cx.theme().muted_foreground;
+        div()
+            .relative()
+            .debug_selector(|| format!("area-{}", slot.name))
+            .on_drag_move(
+                cx.listener(move |d, event: &DragMoveEvent<Stretch>, w, cx| {
+                    if event.drag(cx).0 == id {
+                        let height = event.event.position.y - event.bounds.top();
+                        d.stretch(id, Some(rems(height / w.rem_size())), cx);
+                    }
+                }),
+            )
+            .child(
+                Textarea::new(area)
+                    .aria_label(label)
+                    .when_some(slot.height, |area, height| area.h(height))
+                    .when_some(kept, |area, height| area.min_h(rems(height))),
+            )
+            .child(
+                div()
+                    .id(("stretch", id))
+                    .occlude()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(-4.))
+                    .h(px(10.))
+                    .cursor_row_resize()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .mt(px(1.))
+                            .w(px(28.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(grip.opacity(0.5)),
+                    )
+                    .on_drag(Stretch(id), |_, _, _, cx| cx.new(|_| Stretch(0)))
+                    .on_click(cx.listener(move |d, event: &ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            d.stretch(id, None, cx);
+                        }
+                    })),
+            )
     }
 
     /// Tidies a card number and an expiry date once the cursor leaves them.
@@ -709,14 +820,24 @@ impl Desk {
                     }),
             )
             .child(match &slot.text {
-                Text::Line(line) => Input::new(line)
-                    .aria_label(label)
-                    .when(slot.secret, Input::mask_toggle)
-                    .into_any_element(),
-                Text::Area(area) => Textarea::new(area)
-                    .aria_label(label)
-                    .h(rems(6.))
-                    .into_any_element(),
+                Text::Line(line) => {
+                    // As in the entry: the digits of a card need no colours.
+                    // Set here, they follow the text and the theme; behind
+                    // dots the field draws none.
+                    if slot.secret && !draft.is_card() {
+                        let colors = look::password_colors(&line.read(cx).value(), cx);
+                        let colors = colors
+                            .into_iter()
+                            .map(|(range, style)| TextDecoration::new(range, style));
+                        let colors = colors.collect();
+                        line.update(cx, |line, cx| line.set_decorations(colors, cx));
+                    }
+                    Input::new(line)
+                        .aria_label(label)
+                        .when(slot.secret, Input::mask_toggle)
+                        .into_any_element()
+                }
+                Text::Area(area) => self.render_area(slot, area, label, cx).into_any_element(),
             })
             .when(name == "Password", |field| {
                 let generator = editor.generator.as_ref();

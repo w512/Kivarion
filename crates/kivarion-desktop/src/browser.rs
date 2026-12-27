@@ -15,6 +15,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    label::Label,
     menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -720,6 +721,16 @@ impl Desk {
                                         // The digits of a card need no colours.
                                         if revealed.is_some() && !card {
                                             value.child(look::password(text, cx))
+                                        } else if field.name == "Notes" && !secret {
+                                            // Any part can be selected and copied. The
+                                            // selection does not pass to another entry.
+                                            let id = format!("notes-{}", detail.row.id);
+                                            value.debug_selector(|| "notes".into()).child(
+                                                Label::new(text)
+                                                    .id(id)
+                                                    .line_height(phi())
+                                                    .selectable(true),
+                                            )
                                         } else {
                                             value.child(text)
                                         }

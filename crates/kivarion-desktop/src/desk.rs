@@ -62,6 +62,8 @@ pub struct Desk {
     /// Hash of a secret this window put on the clipboard.
     copied: Option<u64>,
     clearing: Option<Task<()>>,
+    /// Keeps the height of the notes a moment after the last move.
+    pub stretching: Option<Task<()>>,
 }
 
 impl Desk {
@@ -128,6 +130,7 @@ impl Desk {
             hasher: RandomState::new(),
             copied: None,
             clearing: None,
+            stretching: None,
         };
         Self::watch_idle(w, cx);
         desk.read_notice();
