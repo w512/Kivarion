@@ -742,7 +742,6 @@ impl Desk {
                         cx.stop_propagation();
                         if let Some(b) = &d.browser {
                             b.focus.focus(w, cx);
-                            // As in the list of the Swift client.
                             let off =
                                 event.modifiers().secondary(cx) && b.entry.as_ref() == Some(&id);
                             d.open_entry((!off).then(|| id.clone()), w, cx);

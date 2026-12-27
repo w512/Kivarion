@@ -1,10 +1,6 @@
 /target/
 /node_modules/
 /runs/
-/macos/.build/
-/macos/.swiftpm/
-/macos/Generated/
-/macos/Sources/KivarionNative/Generated/
 .DS_Store
 .claude/
 *.profraw

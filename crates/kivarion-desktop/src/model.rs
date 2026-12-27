@@ -1,5 +1,5 @@
 //! What the windows show, without GPUI: opening, the group tree, the order of
-//! the list and the text of fields. Rules follow the Swift client.
+//! the list and the text of fields.
 use crate::card;
 use kivarion_core::{Error, Group, Info, Problem, Row, SaveState, SaveStatus, Session};
 use std::{

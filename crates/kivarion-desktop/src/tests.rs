@@ -2232,3 +2232,283 @@ fn the_end_of_the_app_keeps_what_it_could_not_write(cx: &mut TestAppContext) {
     assert!(bench.read(cx, |d| d.locking.is_none() && d.browser.is_none()));
     assert!(copies() == before + 1 && notice() == last);
 }
+
+/// Files for kdbxweb and KeePassXC. scripts/test-copies.sh names the folder
+/// and reads what the tests below leave there.
+fn hand_over(from: &std::path::Path, name: &str) {
+    if let Some(folder) = std::env::var_os("KIVARION_TEST_COPIES") {
+        std::fs::copy(from, PathBuf::from(folder).join(name)).unwrap();
+    }
+}
+
+impl Bench {
+    fn add_group(&self, name: &str, cx: &mut VisualTestContext) {
+        self.desk
+            .update_in(cx, |d, w, cx| d.name_group(None, w, cx));
+        cx.run_until_parked();
+        cx.simulate_input(name);
+        self.answer("New Group", 0, cx);
+        assert!(self.read(cx, |d| d.error.is_none()));
+    }
+
+    /// Changes fields of the entry on screen and saves it.
+    fn change_entry(&self, fields: &[(&str, &str)], cx: &mut VisualTestContext) {
+        cx.dispatch_action(EditEntry);
+        cx.run_until_parked();
+        self.fill(fields, cx);
+    }
+
+    fn fill(&self, fields: &[(&str, &str)], cx: &mut VisualTestContext) {
+        for (name, value) in fields {
+            self.desk.update_in(cx, |d, w, cx| {
+                let input = d.editor().unwrap().input(name).unwrap();
+                let value = value.to_string();
+                match input {
+                    Text::Line(line) => line.update(cx, |line, cx| line.set_value(value, w, cx)),
+                    Text::Area(area) => area.update(cx, |area, cx| area.set_value(value, w, cx)),
+                }
+            });
+            // Setting a value may tell nobody; the draft is what is saved.
+            let editor = |d: &mut Desk| d.editor().unwrap().draft.set(name, value.to_string());
+            self.desk.update(cx, |d, _| editor(d));
+        }
+        cx.dispatch_action(SaveEntry);
+        cx.run_until_parked();
+        self.read(cx, |d| {
+            assert!(d.error.is_none(), "{:?}", d.error);
+            assert!(d.browser.as_ref().unwrap().editor.is_none());
+        });
+    }
+
+    fn written(&self, cx: &mut VisualTestContext) {
+        let status = self.session(cx).flush().unwrap();
+        assert!(status.problem.is_none() && status.saved == status.revision);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_converted_file_keeps_everything_else(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("TestDatabase.kdbx", cx);
+    let file = bench.dir.path().join("TestDatabase.kdbx");
+    let before = std::fs::read(&file).unwrap();
+    let root = bench.session(cx).list_groups().unwrap()[0].id.clone();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.browser.as_mut().unwrap().group = Some(root);
+        d.name_group(None, w, cx);
+    });
+    bench.answer("Convert this database to KDBX 4.1?", 0, cx);
+    cx.simulate_input("Native verification");
+    bench.answer("New Group", 0, cx);
+    bench.add("First title", "dummy-123", cx);
+    bench.change_entry(
+        &[("Title", "Native verification entry"), ("Notes", "Updated")],
+        cx,
+    );
+    bench.written(cx);
+    // A slow run may write more than once: the old file is the oldest backup.
+    let backups = bench.session(cx).backups().unwrap();
+    let oldest = std::fs::read(&backups.last().unwrap().path).unwrap();
+    assert!(oldest == before);
+    hand_over(&file, "edited.kdbx");
+}
+
+#[gpui::test]
+fn a_new_database_goes_to_its_first_file(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    cx.dispatch_action(NewDatabase);
+    cx.run_until_parked();
+    bench.desk.update_in(cx, |d, w, cx| {
+        let fresh = d.fresh.as_ref().unwrap();
+        for input in [fresh.password.clone(), fresh.again.clone()] {
+            input.update(cx, |input, cx| input.set_value("123", w, cx));
+        }
+        d.create_database(w, cx);
+    });
+    cx.run_until_parked();
+    bench.add_group("Work", cx);
+    bench.add("Native example", "dummy", cx);
+    bench.change_entry(&[("Notes", "Edited in memory")], cx);
+    let path = bench.dir.path().join("first.kdbx");
+    let target = path.clone();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.copy_to(target, None, w, cx));
+    cx.run_until_parked();
+    assert_eq!(stored(&path), [("Native example".into(), "dummy".into())]);
+    hand_over(&path, "new.kdbx");
+}
+
+#[gpui::test]
+fn a_backup_with_the_old_password_gets_the_new_one(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add_group("Before key change", cx);
+    bench.written(cx);
+    bench.change_password("123", "456", cx);
+    bench.written(cx);
+
+    // The oldest backup is older than the group and the password.
+    let submit = |password: &'static str, cx: &mut VisualTestContext| {
+        bench.desk.update_in(cx, |d, w, cx| {
+            let Some(Panel::Restore(form)) = &mut d.browser.as_mut().unwrap().panel else {
+                panic!("the backups")
+            };
+            form.selected = form.slots.len() - 1;
+            let input = form.password.input.clone();
+            input.update(cx, |input, cx| input.set_value(password, w, cx));
+            d.submit_restore(w, cx);
+        });
+        cx.run_until_parked();
+    };
+    bench.desk.update_in(cx, |d, w, cx| d.open_restore(w, cx));
+    submit("", cx);
+    bench.read(cx, |d| {
+        assert!(d.prompt.is_none());
+        assert!(matches!(&d.browser.as_ref().unwrap().panel, Some(Panel::Restore(f)) if f.message.is_some()));
+    });
+    submit("123", cx);
+    bench.answer("Restore this backup?", 0, cx);
+    bench.written(cx);
+    bench.add_group("Autosaved after restore", cx);
+    bench.written(cx);
+
+    let names = |password: &str| {
+        let session = Session::default();
+        session.open_vault(&file, Some(password.into()), None)?;
+        let groups = session.list_groups()?.into_iter().map(|g| g.name);
+        Ok::<Vec<_>, kivarion_core::Error>(groups.collect())
+    };
+    let found = names("456").unwrap();
+    assert!(found.contains(&"Autosaved after restore".into()));
+    assert!(!found.contains(&"Before key change".into()));
+    assert!(names("123").is_err());
+    hand_over(&file, "autosaved.kdbx");
+    hand_over(
+        &bench.dir.path().join("Example.kdbx.bak"),
+        "autosaved.kdbx.bak",
+    );
+}
+
+#[gpui::test]
+fn a_recovery_copy_is_a_private_database(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let folder = bench.dir.path().join("settings");
+    bench.desk.update(cx, |d, _| {
+        d.settings = Settings::at(Some(folder.clone()));
+    });
+    let theirs = [std::fs::read(&file).unwrap(), vec![0]].concat();
+    std::fs::write(&file, theirs).unwrap();
+    bench.add_group("Blocked", cx);
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.auto_lock("Locked.", w, cx));
+    cx.run_until_parked();
+    let copy = bench.read(cx, |d| d.notice.clone().unwrap().recovery.unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&copy), mode(copy.parent().unwrap())), (0o600, 0o700));
+    }
+    hand_over(&copy, "recovery.kdbx");
+}
+
+#[gpui::test]
+fn a_card_keeps_its_secrets_files_icon_and_history(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.new_entry(true, w, cx));
+    cx.run_until_parked();
+    bench.desk.update(cx, |d, _| {
+        let draft = &mut d.editor().unwrap().draft;
+        assert!(draft.is_card() && draft.add_field("Code word", true));
+        draft.set("Code word", "hidden".into());
+    });
+    bench.fill(
+        &[
+            ("Title", "New credit card"),
+            ("Cardholder", "TEST HOLDER"),
+            ("Card Number", "0004 1111 1111 1111"),
+            ("Expiry Date", "08/29"),
+            ("CVV/CVC", "012"),
+            ("PIN", "0042"),
+        ],
+        cx,
+    );
+    let id = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+
+    let scan: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+    let source = |name: &str, data: &[u8]| {
+        let folder = tempfile::tempdir_in(bench.dir.path()).unwrap().keep();
+        std::fs::write(folder.join(name), data).unwrap();
+        folder.join(name)
+    };
+    let sources = [
+        source("scan.bin", &scan),
+        source("extra.bin", b"extra"),
+        source("SCAN.BIN", b"second"),
+    ];
+    for path in &sources {
+        bench.desk.update_in(cx, |d, w, cx| {
+            d.attach_to_entry(id.clone(), path.clone(), w, cx)
+        });
+        cx.run_until_parked();
+    }
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.ask_remove("extra.bin".into(), w, cx));
+    bench.answer("Delete “extra.bin”?", 0, cx);
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.ask_rename("SCAN (2).BIN".into(), w, cx));
+    bench.desk.update_in(cx, |d, w, cx| {
+        let input = d.prompt.as_ref().unwrap().input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("notes.txt", w, cx));
+    });
+    bench.answer("Rename Attachment", 0, cx);
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.png");
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.icon_from(id.clone(), image.into(), w, cx));
+    cx.run_until_parked();
+
+    bench.change_entry(&[("PIN", "9999"), ("Title", "Changed card")], cx);
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.open_history(w, cx);
+        let Some(Panel::History { versions, .. }) = &d.browser.as_ref().unwrap().panel else {
+            panic!("the history")
+        };
+        let changes = &versions[0].changes;
+        let told = |c: &Option<String>| c.as_ref().is_some_and(|v| v.contains("0042"));
+        assert!(!changes.iter().any(|c| told(&c.before) || told(&c.after)));
+        d.ask_restore(w, cx);
+    });
+    bench.answer("Restore this version?", 0, cx);
+    bench.written(cx);
+
+    // Read again from the file.
+    let session = Session::default();
+    session.open_vault(&file, Some("123".into()), None).unwrap();
+    let detail = session.get_entry(&id).unwrap();
+    assert_eq!(detail.row.title, "New credit card");
+    assert!(detail.row.custom_icon.is_some() && detail.history_count >= 7);
+    let names: Vec<_> = detail.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["notes.txt", "scan.bin"]);
+    assert_eq!(*session.attachment_data(&id, "scan.bin").unwrap(), scan);
+    for (name, value) in [
+        ("Card Number", "0004 1111 1111 1111"),
+        ("CVV/CVC", "012"),
+        ("PIN", "0042"),
+        ("Code word", "hidden"),
+    ] {
+        assert_eq!(session.reveal(&id, name).unwrap(), value);
+        let field = detail.fields.iter().find(|f| f.name == name).unwrap();
+        assert!(field.value.is_none(), "{name} is masked");
+    }
+    hand_over(&file, "features.kdbx");
+    hand_over(&sources[0], "features.kdbx.scan");
+}

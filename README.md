@@ -47,7 +47,6 @@ To try your build, copy `fixtures/TestDatabase.kdbx` to a temporary directory. O
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-./scripts/test-native.sh
 ```
 
 Bun is used for compatibility tests. The full verification also requires KeePassXC CLI.
@@ -59,7 +58,7 @@ bun test
 bun run verify
 ```
 
-The previous client, written with Tauri, is kept in the Git tag `last-tauri`. The optional performance comparison, `./scripts/benchmark.sh`, needs the Git tag `last-tauri` and Python 3. It builds a disposable copy under `target/`.
+The previous client, written with Tauri, is kept in the Git tag `last-tauri`.
 
 ## License
 

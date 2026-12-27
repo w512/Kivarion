@@ -3,15 +3,17 @@ import { snapshot } from '../tools/compat/snapshot.js';
 import { compare } from '../tools/compat/compare.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
+import { join } from 'node:path';
 const cli =
     process.env.KEEPASSXC_CLI ||
     Bun.which('keepassxc-cli') ||
     '/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli';
 if (!existsSync(cli))
     throw Error('Set KEEPASSXC_CLI to the keepassxc-cli executable');
+const at = name => join(process.env.KIVARION_TEST_COPIES, name);
 for (const [file, group, title, oldTitle] of [
-    [process.env.NATIVE_TEST_COPY, 'Native verification', 'Native verification entry', 'First title'],
-    [process.env.NATIVE_TEST_NEW, 'Work', 'Native example', 'Native example'],
+    [at('edited.kdbx'), 'Native verification', 'Native verification entry', 'First title'],
+    [at('new.kdbx'), 'Work', 'Native example', 'Native example'],
 ]) {
     const db = await k.Kdbx.load(
         new Uint8Array(readFileSync(file)).buffer,
@@ -24,7 +26,7 @@ for (const [file, group, title, oldTitle] of [
     assert.ok(entry.fields.get('Password') instanceof k.ProtectedValue);
     assert.equal(entry.history.length, 1);
     assert.ok(entry.history[0].fields.get('Title') === oldTitle);
-    if (file === process.env.NATIVE_TEST_COPY) {
+    if (file === at('edited.kdbx')) {
         const original = await k.Kdbx.load(
             new Uint8Array(readFileSync('fixtures/TestDatabase.kdbx')).buffer,
             new k.Credentials(k.ProtectedValue.fromString('123')),
@@ -45,7 +47,7 @@ for (const [file, group, title, oldTitle] of [
 // Saved in place by the queue: key changed to 456, then a backup restored
 // and one more group added. Backups beside it keep the old password.
 {
-    const file = process.env.NATIVE_TEST_AUTOSAVE;
+    const file = at('autosaved.kdbx');
     const bytes = new Uint8Array(readFileSync(file)).buffer;
     const db = await k.Kdbx.load(bytes, new k.Credentials(k.ProtectedValue.fromString('456')));
     assert.equal(db.header.versionMajor, 4);
@@ -66,7 +68,7 @@ for (const [file, group, title, oldTitle] of [
 
 // Written by an automatic lock that could not wait for a failed save.
 {
-    const file = process.env.NATIVE_TEST_RECOVERY;
+    const file = at('recovery.kdbx');
     const bytes = new Uint8Array(readFileSync(file)).buffer;
     const db = await k.Kdbx.load(bytes, new k.Credentials(k.ProtectedValue.fromString('123')));
     assert.equal(db.header.versionMinor, 1);
@@ -76,10 +78,10 @@ for (const [file, group, title, oldTitle] of [
     console.log('kdbxweb and KeePassXC OK', file);
 }
 
-// Stage 7: a card with a protected custom field, attachments, a custom icon
+// A card with a protected custom field, attachments, a custom icon
 // and history, written by the autosave queue after a restore.
 {
-    const file = process.env.NATIVE_TEST_FEATURES;
+    const file = at('features.kdbx');
     const db = await k.Kdbx.load(
         new Uint8Array(readFileSync(file)).buffer,
         new k.Credentials(k.ProtectedValue.fromString('123')),
