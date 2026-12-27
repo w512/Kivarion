@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tools/compat", "crates/kivarion-core", "crates/kivarion-storage", "crates/kivarion-ffi", "tools/bindgen"]
+members = ["tools/compat", "crates/kivarion-core", "crates/kivarion-storage", "crates/kivarion-ffi", "crates/kivarion-desktop", "tools/bindgen"]
 exclude = ["vendor/keepass"]
 
 [patch.crates-io]

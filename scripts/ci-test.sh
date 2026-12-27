@@ -1,10 +1,10 @@
 #!/bin/bash
 # Runs the tests on GitHub and puts every failure into an annotation, which
-# can be read without opening the log.
+# can be read without opening the log. Arguments choose the packages.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 log=$(mktemp)
-"${@:-cargo}" +stable test --locked --workspace --no-fail-fast 2>&1 | tee "$log"
+cargo +stable test --locked --no-fail-fast "$@" 2>&1 | tee "$log"
 result=${PIPESTATUS[0]}
 if [[ $result != 0 ]]; then
     # The panic and what follows it, one annotation for each test.
