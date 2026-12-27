@@ -1,6 +1,9 @@
 //! An open database: groups, entries and one entry.
 use crate::{
+    card,
     desk::Desk,
+    edit::{Editor, Subject, subject_menu},
+    look,
     model::{self, Line, Opened, Order},
 };
 use gpui::{prelude::FluentBuilder as _, *};
@@ -9,19 +12,30 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
-use kivarion_core::{CARD_TEMPLATE, Detail, Group, Info, Row, Session};
-use std::{collections::HashSet, ops::Range, sync::Arc, time::Duration};
+use gpui_kit_assets::IconName as Symbol;
+use kivarion_core::{CARD_TEMPLATE, Detail, Group, Info, Row, SaveStatus, Session};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 pub struct Browser {
     pub session: Arc<Session>,
     pub focus: FocusHandle,
     pub search: Entity<InputState>,
     _searching: Subscription,
-    info: Info,
-    groups: Vec<Group>,
+    pub info: Info,
+    pub status: SaveStatus,
+    _watch: Task<()>,
+    pub groups: Vec<Group>,
     collapsed: HashSet<String>,
     lines: Vec<Line>,
     groups_focus: FocusHandle,
@@ -34,8 +48,11 @@ pub struct Browser {
     rows_scroll: UniformListScrollHandle,
     pub entry: Option<String>,
     pub detail: Option<Detail>,
+    pub editor: Option<Editor>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
+    /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
+    pictures: RefCell<HashMap<String, Option<Arc<Image>>>>,
     listing: Option<Task<()>>,
     pub loading: bool,
 }
@@ -44,6 +61,7 @@ impl Browser {
     pub fn new(
         session: Arc<Session>,
         opened: Opened,
+        status: SaveStatus,
         w: &mut Window,
         cx: &mut Context<Desk>,
     ) -> Self {
@@ -51,15 +69,35 @@ impl Browser {
         let searching = cx.subscribe_in(&search, w, |desk, input, event, w, cx| {
             if let (InputEvent::Change, Some(browser)) = (event, &mut desk.browser) {
                 let query = input.read(cx).value().to_string();
-                if query != browser.query {
-                    browser.query = query;
-                    browser.refresh(w, cx);
+                if query == browser.query {
+                    return;
                 }
+                // The draft comes first; until then the search stays as it was.
+                if browser.editor.as_ref().is_some_and(|e| e.draft.changed()) {
+                    let old = browser.query.clone();
+                    input.update(cx, |input, cx| input.set_value(old, w, cx));
+                }
+                desk.settle(w, cx, move |desk, w, cx| {
+                    let Some(browser) = &mut desk.browser else {
+                        return;
+                    };
+                    let search = browser.search.clone();
+                    browser.query = query.clone();
+                    browser.refresh(None, w, cx);
+                    search.update(cx, |input, cx| {
+                        if input.value() != query {
+                            input.set_value(query, w, cx);
+                        }
+                        input.focus(w, cx);
+                    });
+                });
             }
         });
         let collapsed = HashSet::new();
         Self {
             lines: model::lines(&opened.groups, &collapsed),
+            _watch: crate::save::watch(&session, w, cx),
+            status,
             session,
             focus: cx.focus_handle(),
             search,
@@ -76,16 +114,77 @@ impl Browser {
             rows_scroll: UniformListScrollHandle::new(),
             entry: None,
             detail: None,
+            editor: None,
             revealed: None,
+            pictures: RefCell::default(),
             listing: None,
             loading: false,
         }
     }
 
+    fn picture(&self, id: Option<&String>) -> Option<Arc<Image>> {
+        let id = id?;
+        let mut known = self.pictures.borrow_mut();
+        if let Some(picture) = known.get(id) {
+            return picture.clone();
+        }
+        let picture = self
+            .session
+            .custom_icon_data(id)
+            .ok()
+            .and_then(look::picture);
+        known.insert(id.clone(), picture.clone());
+        picture
+    }
+
+    /// The group new items go to: the root while all entries are shown.
+    pub fn parent(&self) -> Option<String> {
+        let root = self.groups.first().map(|g| g.id.clone());
+        self.group.clone().or(root)
+    }
+
+    pub fn deleted(&self, group: &str) -> bool {
+        model::deleted(&self.groups, group)
+    }
+
+    pub fn group_name(&self, id: &str) -> &str {
+        let group = self.groups.iter().find(|g| g.id == id);
+        group.map_or("", |g| g.name.as_str())
+    }
+
+    pub fn reload_groups(&mut self) -> Result<(), kivarion_core::Error> {
+        self.groups = self.session.list_groups()?;
+        self.lines = model::lines(&self.groups, &self.collapsed);
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|id| self.group_name(id).is_empty())
+        {
+            self.group = None;
+        }
+        Ok(())
+    }
+
+    /// Ends a search and lists a group, with `entry` selected if it is there.
+    pub fn open_group(
+        &mut self,
+        group: Option<String>,
+        entry: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Desk>,
+    ) {
+        self.group = group.filter(|id| self.groups.iter().any(|g| &g.id == id));
+        self.query.clear();
+        self.refresh(entry, w, cx);
+        self.search
+            .update(cx, |input, cx| input.set_value("", w, cx));
+    }
+
     /// Lists again. Replacing the task drops the answer of the previous one.
-    pub fn refresh(&mut self, w: &mut Window, cx: &mut Context<Desk>) {
+    pub fn refresh(&mut self, entry: Option<String>, w: &mut Window, cx: &mut Context<Desk>) {
         self.show(None);
         self.rows.clear();
+        self.pictures.borrow_mut().clear();
         self.loading = true;
         let (session, group, query, order) = (
             self.session.clone(),
@@ -123,6 +222,15 @@ impl Browser {
                         if searching {
                             let first = browser.rows.first().map(|r| r.id.clone());
                             browser.show(first);
+                        } else if let Some(at) = browser
+                            .rows
+                            .iter()
+                            .position(|r| Some(&r.id) == entry.as_ref())
+                        {
+                            browser.show(entry);
+                            browser
+                                .rows_scroll
+                                .scroll_to_item(at, ScrollStrategy::Center);
                         }
                     }
                     Err(error) => desk.error = Some(model::message(error).into()),
@@ -173,17 +281,30 @@ fn step(key: &str, at: Option<usize>, len: usize) -> Option<usize> {
 
 impl Desk {
     pub fn select_group(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(browser) = &mut self.browser else {
-            return;
-        };
-        if browser.group == id && browser.query.is_empty() {
-            return;
+        self.settle(w, cx, move |desk, w, cx| {
+            if let Some(browser) = &mut desk.browser
+                && (browser.group != id || !browser.query.is_empty())
+            {
+                browser.open_group(id, None, w, cx);
+            }
+        });
+    }
+
+    fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
+        if let Some(browser) = &mut self.browser {
+            browser.order = order;
+            order.sort(&mut browser.rows);
+            cx.notify();
         }
-        browser.group = id;
-        browser.query.clear();
-        let search = browser.search.clone();
-        browser.refresh(w, cx);
-        search.update(cx, |input, cx| input.set_value("", w, cx));
+    }
+
+    fn open_entry(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        self.settle(w, cx, move |desk, _, cx| {
+            if let Some(browser) = &mut desk.browser {
+                browser.show(id);
+                cx.notify();
+            }
+        });
     }
 
     fn group_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -216,13 +337,13 @@ impl Desk {
         }
     }
 
-    pub fn entry_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn entry_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(browser) = &mut self.browser else {
             return;
         };
         let key = event.keystroke.key.as_str();
         if key == "escape" {
-            browser.show(None);
+            self.open_entry(None, w, cx);
         } else {
             let at = browser
                 .entry
@@ -232,10 +353,10 @@ impl Desk {
                 return;
             };
             let id = browser.rows[next].id.clone();
-            browser.show(Some(id));
             browser
                 .rows_scroll
                 .scroll_to_item(next, ScrollStrategy::Nearest);
+            self.open_entry(Some(id), w, cx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -284,8 +405,9 @@ impl Desk {
             return vec![];
         };
         let theme = cx.theme();
-        let (active, hover) = (theme.list_active, theme.list_hover);
-        let muted = theme.muted_foreground;
+        let (active, chosen) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
+        let hover = active.opacity(0.45);
+        let (muted, accent) = (theme.muted_foreground, theme.link);
         let current = browser.group_line();
         range
             .map(|i| {
@@ -304,13 +426,15 @@ impl Desk {
                     .when_some(line.filter(|l| l.folder), |row, l| {
                         row.aria_expanded(l.open)
                     })
-                    .h(px(30.))
+                    .h(rems(2.))
                     .w_full()
                     .px_2()
                     .pl(px(8. + 14. * line.map_or(0, |l| l.depth) as f32))
-                    .gap_1()
+                    .gap_1p5()
                     .rounded_md()
-                    .when(i == current, |row| row.bg(active))
+                    .when(i == current, |row| {
+                        row.bg(active).text_color(chosen).font_medium()
+                    })
                     .when(i != current, |row| row.hover(move |s| s.bg(hover)))
                     .child(div().id(("toggle", i)).size_4().flex_shrink_0().when_some(
                         line.filter(|l| l.folder),
@@ -335,12 +459,17 @@ impl Desk {
                         },
                     ))
                     .child(
-                        Icon::new(match group {
-                            None => IconName::Inbox,
-                            Some(_) => IconName::Folder,
-                        })
-                        .small()
-                        .text_color(muted),
+                        match group.and_then(|g| browser.picture(g.custom_icon.as_ref())) {
+                            Some(picture) => img(picture).size_4().into_any_element(),
+                            None => look::symbol(match group {
+                                None => Symbol::Layers,
+                                Some(g) if g.recycle_bin => Symbol::Trash,
+                                Some(_) => Symbol::Folder,
+                            })
+                            .small()
+                            .text_color(accent)
+                            .into_any_element(),
+                        },
                     )
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .children(
@@ -369,7 +498,8 @@ impl Desk {
             return vec![];
         };
         let theme = cx.theme();
-        let (active, hover) = (theme.list_active, theme.list_hover);
+        // The library makes its own list selection almost transparent.
+        let (active, hover) = (theme.sidebar_accent, theme.list_hover);
         let muted = theme.muted_foreground;
         range
             .filter_map(|i| Some((i, browser.rows.get(i)?)))
@@ -377,36 +507,47 @@ impl Desk {
                 let selected = browser.entry.as_ref() == Some(&row.id);
                 let id = row.id.clone();
                 let title = SharedString::from(model::title(row).to_owned());
-                v_flex()
+                h_flex()
                     .id(("entry", i))
                     .role(Role::ListBoxOption)
                     .aria_label(title.clone())
                     .aria_selected(selected)
-                    .h(px(48.))
+                    .h(rems(3.5))
                     .w_full()
-                    .px_3()
-                    .justify_center()
-                    .rounded_md()
+                    .px_2()
+                    .gap_2p5()
+                    .rounded_lg()
                     .when(selected, |row| row.bg(active))
                     .when(!selected, |row| row.hover(move |s| s.bg(hover)))
-                    .child(div().truncate().child(title))
-                    .when(!row.username.is_empty(), |line| {
-                        line.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(row.username.clone()),
-                        )
-                    })
+                    .child(look::tile(
+                        model::title(row),
+                        row.icon,
+                        browser.picture(row.custom_icon.as_ref()),
+                        2.25,
+                        cx,
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_medium().child(title))
+                            .when(!row.username.is_empty(), |text| {
+                                text.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(row.username.clone()),
+                                )
+                            }),
+                    )
                     .on_click(cx.listener(move |d, event: &ClickEvent, w, cx| {
-                        if let Some(b) = &mut d.browser {
+                        if let Some(b) = &d.browser {
                             b.focus.focus(w, cx);
                             // As in the list of the Swift client.
                             let off =
                                 event.modifiers().secondary(cx) && b.entry.as_ref() == Some(&id);
-                            b.show((!off).then(|| id.clone()));
-                            cx.notify();
+                            d.open_entry((!off).then(|| id.clone()), w, cx);
                         }
                     }))
                     .into_any_element()
@@ -423,14 +564,91 @@ impl Desk {
             theme.mono_font_family.clone(),
         );
         let card = detail.template.as_deref() == Some(CARD_TEMPLATE);
-        let mut list = v_flex().gap_3().p_5();
+        let (surface, link_color, warning) = (theme.group_box, theme.link, theme.warning);
+        let mut list = v_flex().gap_4().p_6().w_full().max_w(rems(50.));
+        let subject = browser
+            .filter(|b| b.info.editable || b.info.can_convert)
+            .map(|b| Rc::new(Subject::entry(detail, &b.groups)));
+        let desk = cx.entity().downgrade();
         list = list.child(
-            div()
-                .text_xl()
-                .font_semibold()
-                .child(model::title(&detail.row).to_owned()),
+            h_flex()
+                .gap_3()
+                .pb_1()
+                .child(look::tile(
+                    model::title(&detail.row),
+                    detail.row.icon,
+                    browser.and_then(|b| b.picture(detail.row.custom_icon.as_ref())),
+                    3.5,
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_semibold()
+                                .child(model::title(&detail.row).to_owned()),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(
+                                    look::symbol(if card {
+                                        Symbol::CreditCard
+                                    } else {
+                                        Symbol::Folder
+                                    })
+                                    .xsmall(),
+                                )
+                                .child(div().min_w_0().truncate().child(
+                                    browser.map_or(String::new(), |b| {
+                                        model::path(&b.groups, &detail.row.group_id)
+                                    }),
+                                )),
+                        ),
+                )
+                .when_some(subject, |row, subject| {
+                    row.when(!subject.deleted, |row| {
+                        row.child(
+                            Button::new("edit")
+                                .label("Edit")
+                                .small()
+                                .on_click(cx.listener(|d, _, w, cx| d.edit_entry(w, cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("entry-actions")
+                            .icon(IconName::Ellipsis)
+                            .tooltip("Entry actions")
+                            .ghost()
+                            .small()
+                            .dropdown_menu(move |menu, w, cx| {
+                                subject_menu(menu, &subject, &desk, w, cx)
+                            }),
+                    )
+                }),
         );
-        for (i, field) in detail.fields.iter().enumerate() {
+        let mut fields: Vec<_> = detail.fields.iter().collect();
+        if card {
+            let place = |name: &str| card::FIELDS.iter().position(|f| f.key == name);
+            fields.sort_by_key(|f| place(&f.name).unwrap_or(card::FIELDS.len()));
+        }
+        let block = || {
+            v_flex()
+                .rounded_xl()
+                .border_1()
+                .border_color(border)
+                .bg(surface)
+        };
+        // Notes stand alone, the rest share a block.
+        let (notes, fields): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.name == "Notes");
+        let split = fields.len();
+        let mut blocks = [block(), block()];
+        for (i, field) in fields.into_iter().chain(notes).enumerate() {
             let secret = field.value.is_none();
             let revealed = browser
                 .and_then(|b| b.revealed.as_ref())
@@ -445,24 +663,34 @@ impl Desk {
                 .then(|| field.value.as_deref().and_then(model::web))
                 .flatten();
             let (show, copy) = (field.name.clone(), field.name.clone());
-            list = list.child(
+            let note = field.value.as_deref().filter(|_| card);
+            let note = note.and_then(|v| card::warning(&field.name, v, card::this_month()));
+            let linked = link.is_some();
+            let place = usize::from(i >= split);
+            let filled = std::mem::replace(&mut blocks[place], div());
+            blocks[place] = filled.child(
                 h_flex()
-                    .items_start()
-                    .gap_2()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(border)
+                    .items_center()
+                    .gap_1()
+                    .pl_4()
+                    .pr_2()
+                    .py_2p5()
+                    .when(i > 0 && i != split, |row| {
+                        row.border_t_1().border_color(border)
+                    })
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
+                            .gap_0p5()
                             .child(div().text_xs().text_color(muted).child(label.to_owned()))
                             .child(
                                 div()
                                     .when(secret, |value| value.font_family(mono.clone()))
+                                    .when(linked, |value| value.text_color(link_color))
                                     .child(text),
-                            ),
+                            )
+                            .children(note.map(|n| div().text_xs().text_color(warning).child(n))),
                     )
                     .when_some(link, |row, url| {
                         row.child(
@@ -501,13 +729,30 @@ impl Desk {
                     ),
             );
         }
-        for file in &detail.attachments {
-            list = list.child(
-                h_flex()
-                    .gap_2()
-                    .child(Icon::new(IconName::File).small().text_color(muted))
-                    .child(div().truncate().child(file.name.clone())),
-            );
+        let [main, notes] = blocks;
+        list = list
+            .when(split > 0, |list| list.child(main))
+            .when(detail.fields.len() > split, |list| list.child(notes));
+        if !detail.attachments.is_empty() {
+            let mut files = block();
+            for (i, file) in detail.attachments.iter().enumerate() {
+                files = files.child(
+                    h_flex()
+                        .gap_2()
+                        .px_4()
+                        .py_2p5()
+                        .when(i > 0, |row| row.border_t_1().border_color(border))
+                        .child(look::symbol(Symbol::Paperclip).small().text_color(muted))
+                        .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(model::bytes(file.size)),
+                        ),
+                );
+            }
+            list = list.child(files);
         }
         div()
             .id("detail")
@@ -531,9 +776,19 @@ impl Desk {
                 .and_then(|id| browser.groups.iter().find(|g| &g.id == id))
                 .map_or("All Entries", |g| g.name.as_str())
         };
+        let (side, side_text, side_border) = (
+            theme.sidebar,
+            theme.sidebar_foreground,
+            theme.sidebar_border,
+        );
+        let list_background = theme.colors.list;
+        let settled = browser.status.problem.is_none();
+        let state_color = if settled { theme.success } else { theme.danger };
         let groups = v_flex()
             .size_full()
             .p_2()
+            .bg(side)
+            .text_color(side_text)
             .track_focus(&browser.groups_focus)
             .on_key_down(cx.listener(Self::group_key))
             .child(
@@ -546,14 +801,33 @@ impl Desk {
                 .flex_1(),
             )
             .child(
-                div()
-                    .p_1()
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(side_border)
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("{} · read-only trial", browser.info.format)),
+                    .child(div().size_1p5().rounded_full().bg(state_color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(model::save_label(&browser.info, &browser.status)),
+                    )
+                    .child(browser.info.format.clone()),
             );
+        let editable = browser.info.editable || browser.info.can_convert;
+        let current = browser.group.as_ref().filter(|_| editable);
+        let subject = current
+            .and_then(|id| browser.groups.iter().find(|g| &g.id == id))
+            .map(|g| Rc::new(Subject::group(g, &browser.groups)));
+        let desk = cx.entity().downgrade();
+        let sorting = cx.entity().downgrade();
+        let order = browser.order;
         let entries = v_flex()
             .size_full()
+            .bg(list_background)
             .track_focus(&browser.focus)
             .on_key_down(cx.listener(Self::entry_key))
             .child(
@@ -579,18 +853,35 @@ impl Desk {
                     )
                     .child(
                         Button::new("order")
-                            .label(browser.order.name())
-                            .tooltip("Change the order")
+                            .icon(look::symbol(Symbol::ArrowUpDown))
+                            .tooltip(format!("Sorted by {}", order.name()))
                             .ghost()
                             .xsmall()
-                            .on_click(cx.listener(|d, _, _, cx| {
-                                if let Some(b) = &mut d.browser {
-                                    b.order = b.order.next();
-                                    b.order.sort(&mut b.rows);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                            .dropdown_menu(move |menu, _, _| {
+                                Order::ALL.into_iter().fold(menu, |menu, next| {
+                                    let desk = sorting.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(next.name())
+                                            .checked(next == order)
+                                            .on_click(move |_, _, cx| {
+                                                _ = desk.update(cx, |d, cx| d.sort_by(next, cx));
+                                            }),
+                                    )
+                                })
+                            }),
+                    )
+                    .when_some(subject, |row, subject| {
+                        row.child(
+                            Button::new("group-actions")
+                                .icon(IconName::Ellipsis)
+                                .tooltip("Group actions")
+                                .ghost()
+                                .xsmall()
+                                .dropdown_menu(move |menu, w, cx| {
+                                    subject_menu(menu, &subject, &desk, w, cx)
+                                }),
+                        )
+                    }),
             )
             .child(if browser.rows.is_empty() {
                 div()
@@ -614,9 +905,10 @@ impl Desk {
                 .p_1()
                 .into_any_element()
             });
-        let detail = match &browser.detail {
-            Some(detail) => self.render_detail(detail, cx).into_any_element(),
-            None => v_flex()
+        let detail = match (&browser.editor, &browser.detail) {
+            (Some(editor), _) => self.render_editor(editor, cx).into_any_element(),
+            (None, Some(detail)) => self.render_detail(detail, cx).into_any_element(),
+            (None, None) => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -626,28 +918,7 @@ impl Desk {
         };
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .h_12()
-                    .px_3()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&browser.search)
-                                .prefix(Icon::new(IconName::Search).small())
-                                .cleanable(true)
-                                .small(),
-                        ),
-                    )
-                    .child(
-                        Button::new("lock")
-                            .label("Lock")
-                            .small()
-                            .on_click(cx.listener(|d, _, w, cx| d.lock(w, cx))),
-                    ),
-            )
+            .children(self.render_problem(cx))
             .when_some(self.error.clone(), |body, error| {
                 body.child(div().px_3().py_1().text_color(danger).child(error))
             })
@@ -670,5 +941,72 @@ impl Desk {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Search and commands, inside the title bar. A press on them must not
+    /// move the window.
+    pub fn render_tools(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let browser = self.browser.as_ref()?;
+        let editable = browser.info.editable || browser.info.can_convert;
+        let adding = cx.entity().downgrade();
+        let can_add = editable && browser.parent().is_some_and(|id| !browser.deleted(&id));
+        Some(
+            h_flex()
+                .id("tools")
+                .gap_1p5()
+                .w(rems(24.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(self.file.is_none(), |row| {
+                    row.child(
+                        Button::new("save-database")
+                            .label("Save…")
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|d, _, w, cx| d.choose_copy(None, w, cx))),
+                    )
+                })
+                .child(
+                    div().flex_1().child(
+                        Input::new(&browser.search)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true)
+                            .small(),
+                    ),
+                )
+                .when(can_add, |row| {
+                    row.child(
+                        Button::new("add")
+                            .icon(IconName::Plus)
+                            .ghost()
+                            .tooltip("New entry or group")
+                            .small()
+                            .dropdown_menu(move |menu, _, _| {
+                                let item =
+                                    |label, run: fn(&mut Desk, &mut Window, &mut Context<Desk>)| {
+                                        let desk = adding.clone();
+                                        PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                                            _ = desk.update(cx, |d, cx| run(d, w, cx));
+                                        })
+                                    };
+                                menu.item(item("New Entry", |d, w, cx| d.new_entry(false, w, cx)))
+                                    .item(item("New Credit Card", |d, w, cx| {
+                                        d.new_entry(true, w, cx)
+                                    }))
+                                    .separator()
+                                    .item(item("New Group…", |d, w, cx| {
+                                        d.name_group(false, w, cx)
+                                    }))
+                            }),
+                    )
+                })
+                .child(
+                    Button::new("lock")
+                        .icon(look::symbol(Symbol::Lock))
+                        .tooltip("Lock")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|d, _, w, cx| d.request_lock(w, cx))),
+                ),
+        )
     }
 }

@@ -1,7 +1,8 @@
 //! The window without a screen, on copies of the public fixtures.
-use crate::{Lock, bind, desk::Desk};
+use crate::{EditEntry, Lock, NewDatabase, NewEntry, SaveEntry, bind, desk::Desk, edit::Text};
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
+use kivarion_core::{Action, Problem, Session};
 use std::{path::PathBuf, time::Duration};
 
 struct Bench {
@@ -16,15 +17,29 @@ fn copy(dir: &tempfile::TempDir, name: &str) -> PathBuf {
     path
 }
 
+/// An empty KDBX 4.1 database.
+fn fresh(dir: &tempfile::TempDir) -> PathBuf {
+    let (new, file) = (Session::default(), Session::default());
+    new.create("Example".into(), "123".into()).unwrap();
+    let path = dir.path().join("Example.kdbx");
+    file.copy_from(&new, &path).unwrap();
+    path
+}
+
 fn start<'a>(name: &str, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
     // A key derivation takes real time on another thread.
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_component::init(cx);
+        crate::look::init(cx);
         bind(cx);
     });
     let dir = tempfile::tempdir().unwrap();
-    let file = copy(&dir, name);
+    let file = if name.is_empty() {
+        fresh(&dir)
+    } else {
+        copy(&dir, name)
+    };
     let mut desk = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
         let view = cx.new(|cx| Desk::new(Some(file), w, cx));
@@ -49,6 +64,55 @@ impl Bench {
         self.password(text, cx);
         self.desk.update_in(cx, |d, w, cx| d.unlock(w, cx));
         cx.run_until_parked();
+    }
+
+    fn unlocked<'a>(name: &str, cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
+        let (bench, cx) = start(name, cx);
+        bench.unlock("123", cx);
+        assert!(bench.read(cx, |d| d.browser.is_some()));
+        (bench, cx)
+    }
+
+    /// Types into a field of the editor the way a person does.
+    fn type_in(&self, field: &str, text: &str, cx: &mut VisualTestContext) {
+        self.desk.update_in(cx, |d, w, cx| {
+            let editor = d.browser.as_ref().unwrap().editor.as_ref().unwrap();
+            match editor.input(field).unwrap() {
+                Text::Line(line) => line.update(cx, |line, cx| line.focus(w, cx)),
+                Text::Area(area) => area.update(cx, |area, cx| area.focus(w, cx)),
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    fn add(&self, title: &str, password: &str, cx: &mut VisualTestContext) {
+        cx.dispatch_action(NewEntry);
+        cx.run_until_parked();
+        self.type_in("Title", title, cx);
+        self.type_in("Password", password, cx);
+        cx.dispatch_action(SaveEntry);
+        cx.run_until_parked();
+    }
+
+    fn answer(&self, title: &str, choice: usize, cx: &mut VisualTestContext) {
+        self.desk.update_in(cx, |d, w, cx| {
+            assert_eq!(d.prompt.as_ref().expect("a question").title, title);
+            d.answer(choice, w, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn session(&self, cx: &mut VisualTestContext) -> std::sync::Arc<Session> {
+        self.read(cx, |d| d.browser.as_ref().unwrap().session.clone())
+    }
+
+    fn titles(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        self.read(cx, |d| {
+            let rows = &d.browser.as_ref().unwrap().rows;
+            rows.iter().map(|r| r.title.clone()).collect()
+        })
     }
 
     fn read<T>(&self, cx: &mut VisualTestContext, f: impl FnOnce(&Desk) -> T) -> T {
@@ -207,4 +271,401 @@ fn secure_input_is_on_only_while_a_password_is_typed(cx: &mut TestAppContext) {
     assert!(bench.read(cx, |d| d.secure.on()));
     bench.unlock("123", cx);
     assert!(!bench.read(cx, |d| d.secure.on()));
+}
+
+/// Opens the file anew and returns the titles with their passwords.
+fn stored(path: &std::path::Path) -> Vec<(String, String)> {
+    let session = Session::default();
+    session.open_vault(path, Some("123".into()), None).unwrap();
+    let rows = session.search("").unwrap();
+    rows.into_iter()
+        .map(|r| (r.title, session.reveal(&r.id, "Password").unwrap()))
+        .collect()
+}
+
+#[gpui::test]
+fn an_entry_is_added_edited_and_written_before_locking(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add("Mail", "first", cx);
+    bench.read(cx, |d| {
+        let b = d.browser.as_ref().unwrap();
+        assert!(d.error.is_none() && b.editor.is_none());
+        assert_eq!(b.detail.as_ref().unwrap().row.title, "Mail");
+    });
+
+    // A new password is typed over the old one, which is never shown.
+    cx.dispatch_action(EditEntry);
+    cx.run_until_parked();
+    bench.type_in("Password", "second", cx);
+    assert!(bench.read(cx, |d| d.secure.on()));
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    let detail = |d: &Desk| {
+        let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+        (detail.row.title.clone(), detail.history_count)
+    };
+    assert_eq!(bench.read(cx, detail), ("Mail".into(), 1));
+
+    // Locking writes the queue first.
+    let session = bench.session(cx);
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert!(session.closed() && bench.read(cx, |d| d.browser.is_none() && !d.covered));
+    assert_eq!(stored(&file), [("Mail".into(), "second".into())]);
+}
+
+#[gpui::test]
+fn a_draft_is_kept_saved_or_discarded_by_choice(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Draft", cx);
+    let draft = |d: &Desk| d.browser.as_ref().unwrap().editor.is_some();
+
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.answer("Save entry changes?", 2, cx);
+    assert!(bench.read(cx, draft));
+
+    // A search waits for the answer, and the field keeps its old text.
+    bench.search("x", cx);
+    let search = bench.read(cx, |d| d.browser.as_ref().unwrap().search.clone());
+    assert!(search.read_with(cx, |s, _| s.value().is_empty()));
+    bench.answer("Save entry changes?", 2, cx);
+    assert!(bench.read(cx, draft));
+
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.settle(w, cx, |_, _, _| {}));
+    bench.answer("Save entry changes?", 1, cx);
+    assert!(!bench.read(cx, draft) && bench.titles(cx).is_empty());
+
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Kept", cx);
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.answer("Save entry changes?", 0, cx);
+    assert!(bench.read(cx, |d| d.browser.is_none()));
+    let file = bench.dir.path().join("Example.kdbx");
+    assert_eq!(stored_titles(&file), ["Kept"]);
+}
+
+fn stored_titles(path: &std::path::Path) -> Vec<String> {
+    let session = Session::default();
+    session.open_vault(path, Some("123".into()), None).unwrap();
+    let rows = session.search("").unwrap();
+    rows.into_iter().map(|r| r.title).collect()
+}
+
+#[gpui::test]
+fn an_old_file_is_converted_only_after_consent(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("TestDatabase.kdbx", cx);
+    let file = bench.dir.path().join("TestDatabase.kdbx");
+    let before = std::fs::read(&file).unwrap();
+    let count = bench.titles(cx).len();
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.answer("Convert this database to KDBX 4.1?", 2, cx);
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().editor.is_none()));
+
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.answer("Convert this database to KDBX 4.1?", 0, cx);
+    // Consent alone writes nothing.
+    bench.session(cx).flush().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    bench.type_in("Title", "New", cx);
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert_eq!(stored_titles(&file).len(), count + 1);
+    let backup = file.with_file_name("TestDatabase.kdbx.bak");
+    assert_eq!(std::fs::read(backup).unwrap(), before);
+}
+
+#[gpui::test]
+fn a_conflict_is_shown_and_never_loses_changes_silently(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let other = Session::default();
+    other.open_vault(&file, Some("123".into()), None).unwrap();
+    let root = other.list_groups().unwrap()[0].id.clone();
+    let theirs = [("Title".into(), "Theirs".into())].into();
+    other.save_entry(None, root, theirs).unwrap();
+    other.flush().unwrap();
+
+    bench.add("Ours", "pw", cx);
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.answer("Changes could not be saved to the file", 2, cx);
+    bench.read(cx, |d| {
+        let b = d.browser.as_ref().unwrap();
+        assert_eq!(b.status.problem, Some(Problem::Conflict));
+        assert!(!d.covered && b.rows.len() == 1);
+    });
+    assert_eq!(stored_titles(&file), ["Theirs"]);
+
+    // A copy keeps ours, and work goes on in it.
+    let copy = bench.dir.path().join("Copy.kdbx");
+    let path = copy.clone();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.copy_to(path, None, w, cx));
+    cx.run_until_parked();
+    assert_eq!(bench.titles(cx), ["Ours"]);
+    assert!(bench.read(cx, |d| d.file.as_ref() == Some(&copy) && d.error.is_none()));
+    bench.add("More", "pw", cx);
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert_eq!(stored_titles(&copy).len(), 2);
+    assert_eq!(stored_titles(&file), ["Theirs"]);
+}
+
+#[gpui::test]
+fn reloading_takes_the_file_and_drops_our_changes(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let other = Session::default();
+    other.open_vault(&file, Some("123".into()), None).unwrap();
+    let root = other.list_groups().unwrap()[0].id.clone();
+    let theirs = [("Title".into(), "Theirs".into())].into();
+    other.save_entry(None, root, theirs).unwrap();
+    other.flush().unwrap();
+    bench.add("Ours", "pw", cx);
+    bench.session(cx).flush().unwrap();
+    bench.desk.update_in(cx, |d, w, cx| d.reload(w, cx));
+    bench.answer("Discard unsaved changes and reload the file?", 0, cx);
+    assert_eq!(bench.titles(cx), ["Theirs"]);
+    assert!(bench.read(cx, |d| !d.covered && !d.browser.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn groups_are_named_moved_to_the_bin_and_restored(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.name_group(false, w, cx));
+    cx.run_until_parked();
+    cx.simulate_input("Work");
+    bench.answer("New Group", 0, cx);
+    let group = bench.read(cx, |d| {
+        let b = d.browser.as_ref().unwrap();
+        let id = b.group.clone().unwrap();
+        assert_eq!(b.group_name(&id), "Work");
+        id
+    });
+    bench.add("Inside", "pw", cx);
+    let entry = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+
+    let id = entry.clone();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.relocate(id, false, Action::Trash, w, cx);
+    });
+    bench.answer("Move this item to the Recycle Bin?", 1, cx);
+    assert_eq!(bench.titles(cx), ["Inside"]);
+    let id = entry.clone();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.relocate(id, false, Action::Trash, w, cx);
+    });
+    bench.answer("Move this item to the Recycle Bin?", 0, cx);
+    bench.read(cx, |d| {
+        let b = d.browser.as_ref().unwrap();
+        assert!(d.error.is_none() && b.deleted(b.group.as_ref().unwrap()));
+        assert_eq!(b.entry.as_ref(), Some(&entry));
+    });
+    // Nothing is added to the bin.
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().editor.is_none()));
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.relocate(entry, false, Action::Restore, w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bench.read(cx, |d| d.browser.as_ref().unwrap().group.clone()),
+        Some(group)
+    );
+}
+
+#[gpui::test]
+fn a_file_joins_the_draft_and_a_late_one_is_dropped(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("note.txt");
+    std::fs::write(&file, "text").unwrap();
+    // Discarded before the file was read.
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.desk.update_in(cx, |d, w, cx| {
+        let editor = d.browser.as_ref().unwrap().editor.as_ref().unwrap();
+        let token = editor.token();
+        d.read_attachment(file.clone(), token, w, cx);
+        d.settle(w, cx, |_, _, _| {});
+        d.answer(1, w, cx);
+        d.new_entry(false, w, cx);
+    });
+    cx.run_until_parked();
+    bench.read(cx, |d| {
+        let editor = d.browser.as_ref().unwrap().editor.as_ref().unwrap();
+        assert!(!editor.draft.changed() && editor.draft.attachment_names().is_empty());
+    });
+
+    bench.type_in("Title", "With a file", cx);
+    bench.desk.update_in(cx, |d, w, cx| {
+        let editor = d.browser.as_ref().unwrap().editor.as_ref().unwrap();
+        let token = editor.token();
+        d.read_attachment(file, token, w, cx);
+        // Not before the file is in the draft.
+        assert!(!d.save_entry(w, cx));
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    bench.read(cx, |d| {
+        let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+        assert_eq!(detail.attachments.len(), 1);
+        assert_eq!((detail.attachments[0].size, detail.history_count), (4, 0));
+    });
+}
+
+/// Writes an invented database for pictures of the window.
+#[test]
+#[ignore = "run by hand with KIVARION_DEMO=path"]
+fn demo_database() {
+    let path = PathBuf::from(std::env::var_os("KIVARION_DEMO").unwrap());
+    let s = Session::default();
+    s.create("Personal".into(), "123".into()).unwrap();
+    let root = s.list_groups().unwrap()[0].id.clone();
+    let group = |parent: &str, name: &str| s.save_group(None, parent.into(), name.into()).unwrap();
+    let work = group(&root, "Work");
+    let servers = group(&work, "Servers");
+    group(&work, "Clients");
+    let finance = group(&root, "Finance");
+    let shops = group(&root, "Shopping");
+    let travel = group(&root, "Travel");
+    let entry = |group: &str, title: &str, user: &str, url: &str, icon: u32| {
+        let mut fields: std::collections::HashMap<String, String> = Default::default();
+        for (name, value) in [("Title", title), ("UserName", user), ("URL", url)] {
+            if !value.is_empty() {
+                fields.insert(name.into(), value.into());
+            }
+        }
+        fields.insert("Password".into(), "correct horse".into());
+        if title == "Northwind Mail" {
+            fields.insert(
+                "Notes".into(),
+                "Recovery address is the work one.\nAsk Dana for the shared mailbox.".into(),
+            );
+            fields.insert("Support PIN".into(), "0042".into());
+        }
+        let id = s.save_entry(None, group.into(), fields).unwrap();
+        if icon > 0 {
+            s.set_icon(&id, kivarion_core::IconChoice::Standard(icon))
+                .unwrap();
+        }
+        id
+    };
+    let mail = entry(
+        &work,
+        "Northwind Mail",
+        "alex@example.com",
+        "https://mail.example.com",
+        0,
+    );
+    s.add_attachment(&mail, "recovery-codes.txt", vec![b'1'; 1840])
+        .unwrap();
+    entry(
+        &work,
+        "Issue Tracker",
+        "alex",
+        "https://tracker.example.com",
+        0,
+    );
+    entry(&work, "Wiki", "alex@example.com", "", 0);
+    entry(&servers, "Build server", "deploy", "", 3);
+    entry(&servers, "Database replica", "readonly", "", 38);
+    entry(&servers, "Router", "admin", "", 0);
+    entry(
+        &finance,
+        "Contoso Bank",
+        "alex.m",
+        "https://bank.example.com",
+        37,
+    );
+    entry(&finance, "Tax Office", "", "", 0);
+    entry(&shops, "Fabrikam Store", "alex@example.com", "", 0);
+    entry(&shops, "Books & More", "alex@example.com", "", 56);
+    entry(&travel, "Airline Club", "7731 204", "", 0);
+    entry(&travel, "Hotel Rewards", "alex@example.com", "", 0);
+    entry(&root, "Home Wi-Fi", "", "", 12);
+    entry(&root, "Laptop", "alex", "", 18);
+    entry(&root, "Zoo Membership", "alex@example.com", "", 0);
+    Session::default().copy_from(&s, &path).unwrap();
+}
+
+#[gpui::test]
+fn a_new_database_is_named_filled_and_saved(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    cx.dispatch_action(NewDatabase);
+    cx.run_until_parked();
+    // The cursor is in the password already.
+    assert!(bench.read(cx, |d| d.secure.on() && d.file.is_none()));
+    cx.simulate_input("123");
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.create_database(w, cx);
+        assert!(d.browser.is_none() && d.error.is_some(), "not repeated yet");
+        let again = d.fresh.as_ref().unwrap().again.clone();
+        again.update(cx, |input, cx| input.focus(w, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("123");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_some() && d.fresh.is_none()));
+    bench.add("First", "pw", cx);
+
+    // Nothing leaves memory silently.
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.answer("Save your changes to a new file?", 2, cx);
+    let path = bench.dir.path().join("New Database.kdbx");
+    let target = path.clone();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.copy_to(target, None, w, cx));
+    cx.run_until_parked();
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_none() && d.prompt.is_none()));
+    assert_eq!(stored(&path), [("First".into(), "pw".into())]);
+}
+
+#[gpui::test]
+fn a_generated_password_is_used_only_when_asked(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Generated", cx);
+    let password = bench.desk.update_in(cx, |d, w, cx| {
+        d.toggle_generator(cx);
+        d.generate_with(cx, |o| {
+            o.length = 24;
+            o.symbols = false;
+        });
+        let editor = d.editor().unwrap();
+        assert!(editor.draft.value("Password").is_none());
+        let password = editor.generator.as_ref().unwrap().candidate.to_string();
+        assert!(password.len() == 24 && password.chars().all(|c| c.is_ascii_alphanumeric()));
+        d.use_generated(w, cx);
+        assert!(d.editor().unwrap().generator.is_none());
+        password
+    });
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    let file = bench.dir.path().join("Example.kdbx");
+    assert_eq!(stored(&file), [("Generated".into(), password)]);
 }

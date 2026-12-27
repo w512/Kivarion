@@ -36,6 +36,29 @@ fn futures_channel() -> (impl FnOnce() + 'static, impl Future<Output = ()>) {
     )
 }
 
+/// Draws the window into a file, whether or not anything covers it.
+async fn picture(name: &str, cx: &mut AsyncWindowContext) {
+    // Images are decoded in the background after the first drawing.
+    for _ in 0..3 {
+        _ = cx.update(|w, cx| w.draw(cx).clear(cx));
+        let pause = Duration::from_millis(300);
+        cx.background_executor().timer(pause).await;
+    }
+    let folder = std::env::var("KIVARION_SMOKE_PICTURES").unwrap_or_default();
+    let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+    let saved = cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        text(w.render_to_image())?
+            .save(path)
+            .map_err(|e| e.to_string())
+    });
+    println!("smoke: {name} {saved:?}");
+}
+
+fn text<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, String> {
+    result.map_err(|error| error.to_string())
+}
+
 pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
     let password = std::env::var("KIVARION_SMOKE_PASSWORD").unwrap_or_default();
     let desk = desk.clone();
@@ -69,6 +92,33 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             }
         };
         println!("smoke: {rows} rows after {:?}", begun.elapsed());
+        if let Ok(title) = std::env::var("KIVARION_SMOKE_SHOW") {
+            _ = desk.update_in(cx, |d, w, cx| {
+                if std::env::var_os("KIVARION_SMOKE_DARK").is_some() {
+                    gpui_component::Theme::change(gpui_component::ThemeMode::Dark, Some(w), cx);
+                } else {
+                    gpui_component::Theme::change(gpui_component::ThemeMode::Light, Some(w), cx);
+                }
+                if let Some(b) = &mut d.browser {
+                    let row = b.rows.iter().find(|r| r.title == title);
+                    let id = row.map(|r| r.id.clone());
+                    b.show(id);
+                }
+                cx.notify();
+            });
+            picture("shown", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.edit_entry(w, cx);
+                d.toggle_generator(cx);
+            });
+            picture("edited", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.request_lock(w, cx));
+            picture("locked", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.begin_database(w, cx));
+            picture("new", cx).await;
+            _ = cx.update(|_, cx| cx.quit());
+            return;
+        }
         let mut work = Vec::new();
         for step in 0..200 {
             let key = if step < 150 { "down" } else { "pagedown" };
@@ -88,6 +138,18 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             "smoke: draw median {:?}, 95% {:?}, worst {:?}",
             work[100], work[190], work[199]
         );
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        // The editor, then a question over it.
+        _ = desk.update_in(cx, |d, w, cx| {
+            d.edit_entry(w, cx);
+            if d.prompt.is_some() {
+                d.answer(0, w, cx);
+            }
+        });
+        println!("smoke: editor");
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        _ = desk.update_in(cx, |d, w, cx| d.name_group(false, w, cx));
+        println!("smoke: question");
         cx.background_executor().timer(Duration::from_secs(4)).await;
         _ = cx.update(|_, cx| cx.quit());
     })

@@ -1,6 +1,7 @@
 //! What the windows show, without GPUI: opening, the group tree, the order of
 //! the list and the text of fields. Rules follow the Swift client.
-use kivarion_core::{Error, Group, Info, Row, Session};
+use crate::card;
+use kivarion_core::{Error, Group, Info, Problem, Row, SaveState, SaveStatus, Session};
 use std::{
     cmp::Ordering,
     collections::HashSet,
@@ -41,7 +42,135 @@ pub fn message(error: Error) -> &'static str {
         Error::System => {
             "The system could not start background saving. Close some apps and try again."
         }
-        _ => "Could not read the selected item.",
+        Error::Exists => "This name is taken. Field names must differ in more than letter case.",
+        Error::ReadOnly => "This database is read-only.",
+        Error::Busy => "Wait for the current operation to finish.",
+        Error::Invalid => "This change is not possible here.",
+        Error::Unsaved => "There are unsaved changes.",
+        Error::Verification => "The written data did not match. Nothing was replaced.",
+        Error::NotFound => "Could not find the selected item.",
+    }
+}
+
+fn parent<'a>(groups: &'a [Group], id: &str) -> Option<&'a Group> {
+    let id = groups.iter().find(|g| g.id == id)?.parent_id.as_ref()?;
+    groups.iter().find(|g| &g.id == id)
+}
+
+/// The group itself and everything above it. The list is in tree order, so a
+/// damaged one cannot make this endless.
+fn chain<'a>(groups: &'a [Group], id: &str) -> Vec<&'a Group> {
+    let mut chain: Vec<&Group> = groups.iter().filter(|g| g.id == id).collect();
+    while let Some(next) = chain.last().and_then(|g| parent(groups, &g.id)) {
+        if chain.len() > groups.len() {
+            break;
+        }
+        chain.push(next);
+    }
+    chain
+}
+
+/// In the Recycle Bin, or the bin itself.
+pub fn deleted(groups: &[Group], id: &str) -> bool {
+    chain(groups, id)
+        .iter()
+        .any(|g| g.recycle_bin && g.trash_enabled)
+}
+
+pub fn path(groups: &[Group], id: &str) -> String {
+    let mut names: Vec<_> = chain(groups, id).iter().map(|g| g.name.as_str()).collect();
+    names.reverse();
+    names.join(" › ")
+}
+
+/// Where an entry of `parent`, or the group `moved`, can go.
+pub fn targets(groups: &[Group], parent: &str, moved: Option<&str>) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .filter(|g| g.id != parent && !deleted(groups, &g.id))
+        .filter(|g| moved.is_none_or(|m| chain(groups, &g.id).iter().all(|c| c.id != m)))
+        .map(|g| (g.id.clone(), path(groups, &g.id)))
+        .collect()
+}
+
+pub fn save_label(info: &Info, status: &SaveStatus) -> &'static str {
+    if info.can_convert {
+        return "KDBX 4.0";
+    }
+    if !info.editable {
+        return "Read-only";
+    }
+    match status.state {
+        SaveState::Saved if status.autosave => "Saved",
+        SaveState::Saved => "In memory",
+        SaveState::Pending => "Unsaved changes",
+        SaveState::Saving => "Saving…",
+        SaveState::Failed => "Save failed",
+        SaveState::Conflict => "Conflict",
+        SaveState::Reloading => "Reloading…",
+        SaveState::Unsaved => "Not saved",
+    }
+}
+
+pub fn problem(status: &SaveStatus) -> Option<String> {
+    let detail = status.detail.as_deref().unwrap_or_default();
+    Some(match status.problem? {
+        Problem::Conflict => {
+            "The file was changed by another program. Nothing was overwritten.".into()
+        }
+        Problem::Locked => {
+            "Another Kivarion window or app is saving this file. Wait a moment, then retry.".into()
+        }
+        Problem::Access => {
+            "Could not write the file. The file and its backups are unchanged.".into()
+        }
+        Problem::NoSpace => "The disk is full. The file and its backups are unchanged.".into(),
+        Problem::Verification => {
+            "The written data did not match. The file is unchanged.".into()
+        }
+        Problem::Link => {
+            format!("A link or folder is in the way: {detail}. Nothing was changed.")
+        }
+        Problem::Backup => {
+            "Backup rotation failed. The file and all backups were left as they were.".into()
+        }
+        Problem::Rollback => {
+            format!("Backup rotation failed and some backups could not be put back: {detail}")
+        }
+        Problem::Unconfirmed => {
+            "The file was saved, but the system did not confirm it is on disk. Retry to write it again.".into()
+        }
+    })
+}
+
+/// A database name as a file name that all three systems accept.
+pub fn file_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    let name = if name.is_empty() { "Database" } else { name };
+    format!("{name}.kdbx")
+}
+
+pub fn bytes(size: u64) -> String {
+    let units = ["KB", "MB", "GB"];
+    let (mut value, mut unit) = (size as f64 / 1000., 0);
+    while value >= 1000. && unit + 1 < units.len() {
+        value /= 1000.;
+        unit += 1;
+    }
+    if size < 1000 {
+        format!("{size} bytes")
+    } else {
+        format!("{value:.1} {}", units[unit])
     }
 }
 
@@ -91,19 +220,13 @@ pub enum Order {
 }
 
 impl Order {
+    pub const ALL: [Self; 3] = [Self::Title, Self::Created, Self::Modified];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Title => "Title",
             Self::Created => "Date Added",
             Self::Modified => "Date Modified",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Title => Self::Created,
-            Self::Created => Self::Modified,
-            Self::Modified => Self::Title,
         }
     }
 
@@ -124,7 +247,7 @@ impl Order {
 }
 
 /// Without regard to case, and numbers by value: "Item 9" before "Item 10".
-fn natural(a: &str, b: &str) -> Ordering {
+pub fn natural(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
     let (mut a, mut b) = (a.as_str(), b.as_str());
     loop {
@@ -165,39 +288,45 @@ pub fn label(name: &str) -> &str {
     }
 }
 
-fn plain_number(text: &str) -> bool {
-    text.chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-'))
-}
-
 /// A card number in groups of four; anything else as it is stored.
 pub fn shown(card: bool, name: &str, value: &str) -> String {
-    if !card || name != "Card Number" || !plain_number(value) {
-        return value.to_owned();
+    if card && name == card::NUMBER {
+        card::format_number(value)
+    } else {
+        value.to_owned()
     }
-    let mut out = String::new();
-    for (i, digit) in value.chars().filter(char::is_ascii_digit).enumerate() {
-        if i > 0 && i % 4 == 0 {
-            out.push(' ');
-        }
-        out.push(digit);
-    }
-    out
 }
 
-/// What a payment form expects: the digits alone.
 pub fn for_copy(card: bool, name: &str, value: String) -> String {
-    if card && name == "Card Number" && plain_number(&value) {
-        value.chars().filter(char::is_ascii_digit).collect()
+    if card && name == card::NUMBER {
+        card::number_for_copy(value)
     } else {
         value
     }
 }
 
-/// Only web addresses are opened, never another scheme from a database.
-pub fn web(url: &str) -> Option<String> {
-    let lower = url.trim().to_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://")).then(|| url.trim().to_owned())
+/// An address that opens in the browser: http(s), with a host and without
+/// credentials. Anything else is only shown and copied.
+pub fn web(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = text.split_once("://").unwrap_or(("https", text));
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => (host, port),
+        _ => (authority, ""),
+    };
+    let sound = matches!(scheme.as_str(), "http" | "https")
+        && !host.is_empty()
+        && !authority.contains('@')
+        && port.bytes().all(|b| b.is_ascii_digit());
+    sound.then(|| format!("{scheme}://{rest}"))
 }
 
 #[cfg(test)]
@@ -258,6 +387,34 @@ mod tests {
     }
 
     #[test]
+    fn a_name_becomes_a_safe_file_name() {
+        assert_eq!(file_name("Work"), "Work.kdbx");
+        assert_eq!(file_name("../a\\b:c"), "-a-b-c.kdbx");
+        assert_eq!(file_name(" .. "), "Database.kdbx");
+    }
+
+    #[test]
+    fn deleted_groups_and_the_moved_branch_are_no_targets() {
+        let mut bin = group("bin", Some("root"));
+        bin.recycle_bin = true;
+        let groups = [
+            group("root", None),
+            group("a", Some("root")),
+            group("b", Some("a")),
+            bin,
+            group("old", Some("bin")),
+        ];
+        assert!(deleted(&groups, "old") && deleted(&groups, "bin") && !deleted(&groups, "b"));
+        assert_eq!(path(&groups, "b"), "root › a › b");
+        let ids = |parent, moved| {
+            let found = targets(&groups, parent, moved);
+            found.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("a", None), ["root", "b"]);
+        assert!(ids("root", Some("a")).is_empty());
+    }
+
+    #[test]
     fn rows_are_sorted_naturally_and_newest_first() {
         let titles = |rows: &[Row]| rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>();
         let mut rows = [
@@ -289,11 +446,22 @@ mod tests {
 
     #[test]
     fn only_web_addresses_open() {
-        assert!(web("https://example.com").is_some() && web(" HTTP://a.b").is_some());
+        for (text, url) in [
+            ("example.com/login", "https://example.com/login"),
+            (" HTTP://a.b", "http://a.b"),
+            ("https://[::1]:8080/x", "https://[::1]:8080/x"),
+            ("host:8443/?q=a@b", "https://host:8443/?q=a@b"),
+        ] {
+            assert_eq!(web(text).as_deref(), Some(url));
+        }
         for bad in [
             "file:///etc/passwd",
             "javascript:alert(1)",
-            "example.com",
+            "https://user:pw@example.com",
+            "https://example.com\\@evil.com",
+            "ftp://x",
+            "https://",
+            "a b",
             "",
         ] {
             assert!(web(bad).is_none(), "{bad}");

@@ -1,0 +1,1018 @@
+//! The entry editor, and changes to entries and groups.
+use crate::{
+    ask::Then,
+    card,
+    desk::Desk,
+    draft::{Draft, STANDARD},
+    generate::{Generator, typed_meter},
+    look, model,
+};
+use gpui::{prelude::FluentBuilder as _, *};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    v_flex,
+};
+use gpui_kit_assets::IconName as Symbol;
+use kivarion_core::{Action, Detail};
+use std::{path::PathBuf, rc::Rc};
+use zeroize::Zeroizing;
+
+/// Bigger files are added only after a question.
+const LARGE: u64 = 10 * 1024 * 1024;
+
+/// One line, or text where line breaks have to survive.
+#[derive(Clone)]
+pub enum Text {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+}
+
+struct Slot {
+    /// Stays the same when the field is renamed.
+    id: usize,
+    name: String,
+    secret: bool,
+    text: Text,
+    _typing: Subscription,
+}
+
+pub struct Editor {
+    pub draft: Draft,
+    slots: Vec<Slot>,
+    next: usize,
+    /// Tells a late file which draft it was chosen for.
+    token: Rc<()>,
+    pub generator: Option<Generator>,
+}
+
+impl Editor {
+    pub fn new(draft: Draft, w: &mut Window, cx: &mut Context<Desk>) -> Self {
+        let mut editor = Self {
+            draft,
+            slots: vec![],
+            next: 0,
+            token: Rc::new(()),
+            generator: None,
+        };
+        editor.sync(w, cx);
+        editor
+    }
+
+    /// Fields in the order they are shown, the custom ones last.
+    fn names(&self) -> Vec<String> {
+        let draft = &self.draft;
+        let has = |name: &&str| {
+            draft.is_kept(name) || draft.value(name).is_some_and(|value| !value.is_empty())
+        };
+        let mut names: Vec<String> =
+            if draft.is_card() {
+                let more = ["UserName", "Password", "URL"];
+                std::iter::once("Title")
+                    .chain(card::FIELDS.iter().map(|f| f.key))
+                    .chain(more.into_iter().filter(|name| {
+                        has(name) || self.slots.iter().any(|slot| slot.name == *name)
+                    }))
+                    .chain(["Notes"])
+                    .map(Into::into)
+                    .collect()
+            } else {
+                STANDARD.map(Into::into).into()
+            };
+        names.extend(draft.custom_names());
+        names
+    }
+
+    fn secret(&self, name: &str) -> bool {
+        self.draft.is_protected(name)
+            || self.draft.is_card() && card::FIELDS.iter().any(|f| f.key == name && f.secret)
+    }
+
+    /// Creates inputs for new fields, drops those of removed ones and leaves
+    /// the rest alone with their text, cursor and undo.
+    fn sync(&mut self, w: &mut Window, cx: &mut Context<Desk>) {
+        let mut old = std::mem::take(&mut self.slots);
+        for name in self.names() {
+            let secret = self.secret(&name);
+            let found = old
+                .iter()
+                .position(|slot| slot.name == name && slot.secret == secret);
+            let slot = match found {
+                Some(i) => old.swap_remove(i),
+                None => self.slot(name, secret, w, cx),
+            };
+            self.slots.push(slot);
+        }
+    }
+
+    fn slot(&mut self, name: String, secret: bool, w: &mut Window, cx: &mut Context<Desk>) -> Slot {
+        let id = self.next;
+        self.next += 1;
+        let value = self.draft.value(&name).unwrap_or_default().to_owned();
+        let hint = if self.draft.is_kept(&name) {
+            "Leave blank to keep unchanged"
+        } else {
+            card::FIELDS
+                .iter()
+                .find(|f| self.draft.is_card() && f.key == name)
+                .map_or("", |f| f.placeholder)
+        };
+        let (text, typing) = if !secret && (name == "Notes" || value.contains('\n')) {
+            let area = cx.new(|cx| TextareaState::new(w, cx).default_value(value));
+            let typing = cx.subscribe_in(&area, w, move |desk, area, event, w, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = area.read(cx).value().to_string();
+                    desk.typed(id, value, w, cx);
+                }
+            });
+            (Text::Area(area), typing)
+        } else {
+            let line = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .masked(secret)
+                    .placeholder(hint)
+                    .default_value(value)
+            });
+            let typing = cx.subscribe_in(&line, w, move |desk, line, event, w, cx| match event {
+                InputEvent::Change => {
+                    let value = line.read(cx).value().to_string();
+                    desk.typed(id, value, w, cx);
+                }
+                InputEvent::Blur => desk.left(id, w, cx),
+                InputEvent::Focus => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            });
+            (Text::Line(line), typing)
+        };
+        Slot {
+            id,
+            name,
+            secret,
+            text,
+            _typing: typing,
+        }
+    }
+
+    pub fn input(&self, name: &str) -> Option<Text> {
+        let slot = self.slots.iter().find(|slot| slot.name == name)?;
+        Some(slot.text.clone())
+    }
+
+    #[cfg(test)]
+    pub fn token(&self) -> Rc<()> {
+        self.token.clone()
+    }
+
+    pub fn conceal(&self, w: &mut Window, cx: &mut Context<Desk>) {
+        for slot in self.slots.iter().filter(|slot| slot.secret) {
+            if let Text::Line(line) = &slot.text {
+                line.update(cx, |line, cx| line.set_masked(true, w, cx));
+            }
+        }
+    }
+
+    /// Whether the cursor is in a field with a secret.
+    pub fn typing_secret(&self, w: &Window, cx: &App) -> bool {
+        self.slots.iter().filter(|slot| slot.secret).any(
+            |slot| matches!(&slot.text, Text::Line(line) if line.focus_handle(cx).is_focused(w)),
+        )
+    }
+}
+
+impl Desk {
+    pub fn editor(&mut self) -> Option<&mut Editor> {
+        self.browser.as_mut()?.editor.as_mut()
+    }
+
+    /// No question is open and nothing is being saved or copied.
+    pub fn free(&self) -> bool {
+        self.prompt.is_none() && !self.covered && self.browser.is_some()
+    }
+
+    fn typed(&mut self, id: usize, value: String, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor()
+            && let Some(name) = editor
+                .slots
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+        {
+            editor.draft.set(&name, value);
+            cx.notify();
+        }
+    }
+
+    /// Tidies a card number and an expiry date once the cursor leaves them.
+    fn left(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().filter(|e| e.draft.is_card()) else {
+            return;
+        };
+        let Some(slot) = editor.slots.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let (name, text) = (slot.name.clone(), slot.text.clone());
+        let Some(value) = editor.draft.value(&name).map(str::to_owned) else {
+            return;
+        };
+        let tidy = match name.as_str() {
+            card::NUMBER => card::number_input(&value),
+            card::EXPIRY => card::normalize_expiry(&value).unwrap_or_else(|| value.clone()),
+            _ => return,
+        };
+        if let (true, Text::Line(line)) = (tidy != value, text) {
+            editor.draft.set(&name, tidy.clone());
+            line.update(cx, |line, cx| line.set_value(tidy, w, cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks once per file before the first change to a KDBX 4.0 database.
+    fn allow_editing(&mut self, w: &mut Window, cx: &mut Context<Self>, then: Then) {
+        let Some(browser) = &self.browser else { return };
+        if !browser.info.can_convert {
+            if browser.info.editable {
+                then(self, w, cx);
+            }
+            return;
+        }
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.ask(
+            ("Convert this database to KDBX 4.1?",
+            format!(
+                "Kivarion edits KDBX 4.1 only, and “{name}” is KDBX 4.0. Your first change saves \
+                 it as 4.1. The file as it is now is kept beside it as “{name}.bak”, the newest \
+                 backup. KeePassXC opens both versions. Some older apps cannot open 4.1."
+            )),
+            &["Convert and Edit", "Create 4.1 Copy…", "Cancel"],
+            None,
+            w,
+            cx,
+            |desk, choice, _, w, cx| match choice {
+                0 => {
+                    let Some(browser) = &mut desk.browser else {
+                        return;
+                    };
+                    match browser.session.enable_editing() {
+                        Ok(info) => {
+                            browser.info = info;
+                            browser.read_status();
+                            then(desk, w, cx);
+                        }
+                        Err(error) => desk.fail(error, cx),
+                    }
+                }
+                1 => desk.choose_copy(None, w, cx),
+                _ => {}
+            },
+        );
+    }
+
+    /// A change by the person: first the open draft, then the old format.
+    fn edit(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) + 'static,
+    ) {
+        if self.free() {
+            self.error = None;
+            self.settle(w, cx, |desk, w, cx| {
+                desk.allow_editing(w, cx, Box::new(then));
+            });
+        }
+    }
+
+    pub fn new_entry(&mut self, card: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit(w, cx, move |desk, w, cx| {
+            if let Some(browser) = &mut desk.browser
+                && let Some(parent) = browser.parent().filter(|p| !browser.deleted(p))
+            {
+                browser.show(None);
+                desk.begin(Draft::new(parent, card), w, cx);
+            }
+        });
+    }
+
+    pub fn edit_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit(w, cx, |desk, w, cx| {
+            if let Some(browser) = &mut desk.browser
+                && let Some(detail) = &browser.detail
+                && !browser.deleted(&detail.row.group_id)
+            {
+                let draft = Draft::edit(detail);
+                browser.revealed = None;
+                desk.begin(draft, w, cx);
+            }
+        });
+    }
+
+    fn begin(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
+        let editor = Editor::new(draft, w, cx);
+        if let Some(Text::Line(title)) = editor.input("Title") {
+            title.update(cx, |title, cx| title.focus(w, cx));
+        }
+        if let Some(browser) = &mut self.browser {
+            browser.editor = Some(editor);
+        }
+        cx.notify();
+    }
+
+    /// Runs `then` once no unsaved draft is in the way.
+    pub fn settle(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) + 'static,
+    ) {
+        if self.prompt.is_some() {
+            return;
+        }
+        if self.editor().is_none_or(|e| !e.draft.changed()) {
+            self.drop_editor(w, cx);
+            return then(self, w, cx);
+        }
+        self.ask(
+            ("Save entry changes?", ""),
+            &["Save", "Discard", "Keep Editing"],
+            None,
+            w,
+            cx,
+            |desk, choice, _, w, cx| match choice {
+                0 if !desk.save_entry(w, cx) => {}
+                0 => then(desk, w, cx),
+                1 => {
+                    desk.drop_editor(w, cx);
+                    then(desk, w, cx);
+                }
+                _ => {}
+            },
+        );
+    }
+
+    fn drop_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = &mut self.browser
+            && browser.editor.take().is_some()
+        {
+            browser.focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+
+    /// Applies the draft as one change. A refused draft stays open.
+    pub fn save_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(browser) = &mut self.browser else {
+            return false;
+        };
+        let Some(draft) = browser.editor.as_ref().map(|e| &e.draft) else {
+            return false;
+        };
+        if let Some(problem) = draft.problem() {
+            self.error = Some(problem.into());
+            cx.notify();
+            return false;
+        }
+        let parent = draft.parent.clone();
+        let saved = browser
+            .session
+            .update_entry(draft.id.clone(), parent.clone(), draft.changes());
+        match saved {
+            Ok(id) => {
+                self.error = None;
+                self.drop_editor(w, cx);
+                self.changed(parent, Some(id), w, cx);
+                true
+            }
+            Err(error) => {
+                self.fail(error, cx);
+                false
+            }
+        }
+    }
+
+    fn fail(&mut self, error: kivarion_core::Error, cx: &mut Context<Self>) {
+        self.error = Some(model::message(error).into());
+        cx.notify();
+    }
+
+    /// Shows the group a change happened in, with the entry selected.
+    fn changed(
+        &mut self,
+        group: String,
+        entry: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        if let Err(error) = browser.reload_groups() {
+            return self.fail(error, cx);
+        }
+        browser.read_status();
+        browser.open_group(Some(group), entry, w, cx);
+    }
+
+    pub fn name_group(&mut self, rename: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit(w, cx, move |desk, w, cx| {
+            let Some(browser) = &desk.browser else { return };
+            let Some(parent) = browser.parent().filter(|p| !browser.deleted(p)) else {
+                return;
+            };
+            let old = if rename {
+                browser.group_name(&parent).to_owned()
+            } else {
+                String::new()
+            };
+            let (title, action) = if rename {
+                ("Rename Group", "Rename")
+            } else {
+                ("New Group", "Create")
+            };
+            desk.ask_name(
+                title,
+                ("Group name", old.clone()),
+                &[action, "Cancel"],
+                w,
+                cx,
+                move |desk, choice, name, w, cx| {
+                    if choice != 0 || rename && name == old {
+                        return;
+                    }
+                    let Some(browser) = &desk.browser else { return };
+                    let id = rename.then(|| parent.clone());
+                    match browser.session.save_group(id, parent, name) {
+                        Ok(id) => desk.changed(id, None, w, cx),
+                        Err(kivarion_core::Error::Invalid) => {
+                            desk.error = Some("Enter a name for the group.".into());
+                        }
+                        Err(error) => desk.fail(error, cx),
+                    }
+                },
+            );
+        });
+    }
+
+    pub fn relocate(
+        &mut self,
+        id: String,
+        group: bool,
+        action: Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(w, cx, move |desk, w, cx| {
+            let permanent = matches!(action, Action::Permanent);
+            let question = match action {
+                Action::Permanent | Action::Trash => Some(permanent),
+                _ => None,
+            };
+            let work = move |desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>| {
+                let Some(browser) = &desk.browser else { return };
+                match browser.session.relocate(id.clone(), group, action) {
+                    Ok(target) if permanent => desk.changed(target, None, w, cx),
+                    Ok(_) if group => desk.changed(id, None, w, cx),
+                    Ok(target) => desk.changed(target, Some(id), w, cx),
+                    Err(error) => desk.fail(error, cx),
+                }
+            };
+            let (title, text, choices) = match question {
+                None => return work(desk, w, cx),
+                Some(true) => (
+                    "Permanently delete this item?",
+                    "All nested items and history are deleted. This cannot be undone.",
+                    ["Delete Permanently", "Cancel"],
+                ),
+                Some(false) => (
+                    "Move this item to the Recycle Bin?",
+                    "You can restore this item later.",
+                    ["Move to Recycle Bin", "Cancel"],
+                ),
+            };
+            desk.ask(
+                (title, text),
+                &choices,
+                Some(0),
+                w,
+                cx,
+                move |desk, choice, _, w, cx| {
+                    if choice == 0 {
+                        work(desk, w, cx);
+                    }
+                },
+            );
+        });
+    }
+
+    fn name_field(&mut self, old: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.editor().is_none() {
+            return;
+        }
+        let (title, choices): (_, &[&'static str]) = if old.is_some() {
+            ("Rename Field", &["Rename", "Cancel"])
+        } else {
+            ("Add Field", &["Add", "Add Protected", "Cancel"])
+        };
+        let last = choices.len() - 1;
+        let value = old.clone().unwrap_or_default();
+        self.ask_name(
+            title,
+            ("Field name", value),
+            choices,
+            w,
+            cx,
+            move |desk, choice, name, w, cx| {
+                let Some(editor) = desk.editor().filter(|_| choice != last) else {
+                    return;
+                };
+                let problem = editor.draft.name_problem(&name, old.as_deref());
+                if problem.is_none() {
+                    match &old {
+                        Some(old) => {
+                            if editor.draft.rename_field(old, &name)
+                                && let Some(slot) = editor.slots.iter_mut().find(|s| s.name == *old)
+                            {
+                                slot.name = name;
+                            }
+                        }
+                        None => _ = editor.draft.add_field(&name, choice == 1),
+                    }
+                    editor.sync(w, cx);
+                }
+                desk.error = problem.map(Into::into);
+            },
+        );
+    }
+
+    fn choose_attachment(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(token) = self.editor().map(|e| e.token.clone()) else {
+            return;
+        };
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(w, async move |desk, cx| {
+            let chosen = answer.await;
+            _ = desk.update_in(cx, |desk, w, cx| match chosen {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        desk.attach(path, token, w, cx);
+                    }
+                }
+                Ok(Err(_)) => {
+                    desk.error = Some("The system file dialog is not available.".into());
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn drafting(&mut self, token: &Rc<()>) -> Option<&mut Editor> {
+        self.editor().filter(|e| Rc::ptr_eq(&e.token, token))
+    }
+
+    fn attach(&mut self, path: PathBuf, token: Rc<()>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt.is_some() || self.drafting(&token).is_none() {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !kivarion_core::valid_attachment_name(&name) {
+            self.error = Some("This file name cannot be used for an attachment.".into());
+            return cx.notify();
+        }
+        let size = match std::fs::metadata(&path) {
+            Ok(file) if file.is_file() => file.len(),
+            _ => return self.fail(kivarion_core::Error::Access, cx),
+        };
+        if size <= LARGE {
+            return self.read_attachment(path, token, w, cx);
+        }
+        let text = format!(
+            "“{name}” is {}. The whole database is written again with every change, \
+             so a large file makes each save slower.",
+            model::bytes(size)
+        );
+        self.ask(
+            ("Add a large file?", text),
+            &["Add", "Cancel"],
+            None,
+            w,
+            cx,
+            |desk, choice, _, w, cx| {
+                if choice == 0 {
+                    desk.read_attachment(path, token, w, cx);
+                }
+            },
+        );
+    }
+
+    /// The file goes into the draft; the entry gets it with the other changes.
+    pub fn read_attachment(
+        &mut self,
+        path: PathBuf,
+        token: Rc<()>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.drafting(&token) else {
+            return;
+        };
+        editor.draft.reading += 1;
+        self.error = None;
+        cx.notify();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let work = cx.background_spawn(async move { std::fs::read(path).map(Zeroizing::new) });
+        cx.spawn_in(w, async move |desk, cx| {
+            let data = work.await;
+            _ = desk.update(cx, |desk, cx| {
+                let Some(editor) = desk.drafting(&token) else {
+                    return;
+                };
+                editor.draft.reading -= 1;
+                match data {
+                    Ok(data) => editor.draft.attach(&name, data),
+                    Err(_) => desk.fail(kivarion_core::Error::Access, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_field(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Draft),
+    ) {
+        if let Some(editor) = self.editor() {
+            change(&mut editor.draft);
+            editor.sync(w, cx);
+            cx.notify();
+        }
+    }
+
+    fn render_field(&self, editor: &Editor, slot: &Slot, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
+        let (draft, name) = (&editor.draft, slot.name.clone());
+        let label = model::label(&name).to_owned();
+        let custom = draft.custom_names().contains(&name);
+        let masked = draft.is_masked(&name);
+        let value = draft.value(&name);
+        let cleared = masked && value == Some("");
+        let note = value.filter(|_| draft.is_card()).and_then(|value| {
+            let error = card::error(&name, value).map(|text| (text, danger));
+            error.or_else(|| {
+                card::warning(&name, value, card::this_month()).map(|text| (text, warning))
+            })
+        });
+        let desk = cx.entity().downgrade();
+        let protected = draft.is_protected(&name);
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(div().flex_1().child(label.clone()))
+                    .when(name == "Password", |row| {
+                        row.child(
+                            Button::new("generate")
+                                .icon(look::symbol(Symbol::Dices))
+                                .label("Generate…")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|d, _, _, cx| d.toggle_generator(cx))),
+                        )
+                    })
+                    .when(custom, |row| {
+                        let name = name.clone();
+                        row.child(
+                            Button::new(("field", slot.id))
+                                .icon(IconName::Ellipsis)
+                                .tooltip(format!("Field actions for {name}"))
+                                .ghost()
+                                .xsmall()
+                                .dropdown_menu(move |menu, _, _| {
+                                    let item = |label: &'static str,
+                                                run: fn(
+                                        &mut Desk,
+                                        String,
+                                        &mut Window,
+                                        &mut Context<Desk>,
+                                    )| {
+                                        let (desk, name) = (desk.clone(), name.clone());
+                                        PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                                            let name = name.clone();
+                                            _ = desk.update(cx, |d, cx| run(d, name, w, cx));
+                                        })
+                                    };
+                                    menu.item(if protected {
+                                        item("Unprotect", |d, name, w, cx| {
+                                            d.change_field(w, cx, |f| f.protect(&name, false));
+                                        })
+                                    } else {
+                                        item("Protect", |d, name, w, cx| {
+                                            d.change_field(w, cx, |f| f.protect(&name, true));
+                                        })
+                                    })
+                                    .item(item("Rename…", |d, name, w, cx| {
+                                        d.name_field(Some(name), w, cx);
+                                    }))
+                                    .item(item(
+                                        "Remove",
+                                        |d, name, w, cx| {
+                                            d.change_field(w, cx, |f| f.remove_field(&name));
+                                        },
+                                    ))
+                                }),
+                        )
+                    }),
+            )
+            .child(match &slot.text {
+                Text::Line(line) => Input::new(line)
+                    .aria_label(label)
+                    .disabled(cleared)
+                    .when(slot.secret, Input::mask_toggle)
+                    .into_any_element(),
+                Text::Area(area) => Textarea::new(area)
+                    .aria_label(label)
+                    .h(rems(6.))
+                    .into_any_element(),
+            })
+            .when(name == "Password", |field| {
+                let generator = editor.generator.as_ref();
+                field
+                    .children(value.and_then(|text| typed_meter("typed", text, cx)))
+                    .children(generator.map(|g| self.render_generator(g, cx)))
+            })
+            .when(masked, |field| {
+                let line = slot.text.clone();
+                field.child(
+                    Checkbox::new(("clear", slot.id))
+                        .label("Clear value")
+                        .checked(cleared)
+                        .on_change(cx.listener(move |d, on: &bool, w, cx| {
+                            if let Text::Line(line) = &line {
+                                line.update(cx, |line, cx| line.set_value("", w, cx));
+                            }
+                            d.change_field(
+                                w,
+                                cx,
+                                |f| if *on { f.clear(&name) } else { f.keep(&name) },
+                            );
+                        })),
+                )
+            })
+            .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+            .into_any_element()
+    }
+
+    pub fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let surface = theme.group_box;
+        let block = || {
+            v_flex()
+                .p_4()
+                .gap_4()
+                .rounded_xl()
+                .border_1()
+                .border_color(border)
+                .bg(surface)
+        };
+        let section = || h_flex().pt_1();
+        let draft = &editor.draft;
+        let title = match (&draft.id, draft.is_card()) {
+            (Some(_), _) => "Edit entry",
+            (None, true) => "New credit card",
+            (None, false) => "New entry",
+        };
+        let custom = draft.custom_names().len();
+        let (own, extra) = editor.slots.split_at(editor.slots.len() - custom);
+        let fields = |slots: &[Slot], cx: &mut Context<Self>| {
+            slots
+                .iter()
+                .map(|slot| self.render_field(editor, slot, cx))
+                .collect::<Vec<_>>()
+        };
+        let (own, extra) = (fields(own, cx), fields(extra, cx));
+        v_flex()
+            .size_full()
+            .on_key_down(cx.listener(|d, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    d.settle(w, cx, |_, _, _| {});
+                }
+            }))
+            .child(
+                h_flex()
+                    .px_6()
+                    .py_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().flex_1().text_lg().font_semibold().child(title))
+                    .child(
+                        Button::new("close-editor")
+                            .label("Close")
+                            .small()
+                            .on_click(cx.listener(|d, _, w, cx| d.settle(w, cx, |_, _, _| {}))),
+                    )
+                    .child(
+                        Button::new("save-entry")
+                            .label("Save")
+                            .primary()
+                            .small()
+                            .disabled(!draft.changed() || draft.problem().is_some())
+                            .on_click(cx.listener(|d, _, w, cx| _ = d.save_entry(w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("editor")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .p_6()
+                            .gap_3()
+                            .max_w(rems(50.))
+                            .child(block().children(own))
+                            .child(
+                                section()
+                                    .child(div().flex_1().font_medium().child("Custom fields"))
+                                    .child(
+                                        Button::new("add-field")
+                                            .label("Add Field…")
+                                            .small()
+                                            .on_click(cx.listener(|d, _, w, cx| {
+                                                d.name_field(None, w, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(custom > 0, |list| list.child(block().children(extra)))
+                            .when(custom == 0, |list| {
+                                list.child(
+                                    div().text_sm().text_color(muted).child("No custom fields"),
+                                )
+                            })
+                            .child(
+                                section()
+                                    .child(div().flex_1().font_medium().child("Attachments"))
+                                    .child(
+                                        Button::new("add-file")
+                                            .label(if draft.reading > 0 {
+                                                "Reading…"
+                                            } else {
+                                                "Add File…"
+                                            })
+                                            .small()
+                                            .disabled(draft.reading > 0)
+                                            .on_click(cx.listener(|d, _, w, cx| {
+                                                d.choose_attachment(w, cx)
+                                            })),
+                                    ),
+                            )
+                            .children(draft.attachment_names().into_iter().enumerate().map(
+                                |(i, name)| {
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_1().min_w_0().truncate().child(name.clone()),
+                                        )
+                                        .child(
+                                            Button::new(("detach", i))
+                                                .icon(IconName::Close)
+                                                .tooltip(format!("Remove {name}"))
+                                                .ghost()
+                                                .xsmall()
+                                                .on_click(cx.listener(move |d, _, w, cx| {
+                                                    d.change_field(w, cx, |f| f.detach(&name));
+                                                })),
+                                        )
+                                },
+                            )),
+                    ),
+            )
+    }
+}
+
+/// What a menu needs to know about an entry or a group.
+pub struct Subject {
+    pub id: String,
+    pub group: bool,
+    pub deleted: bool,
+    /// The root group has none: it is neither moved nor deleted.
+    pub parent: Option<String>,
+    pub trash: bool,
+    pub targets: Vec<(String, String)>,
+}
+
+impl Subject {
+    pub fn entry(detail: &Detail, groups: &[kivarion_core::Group]) -> Self {
+        let parent = &detail.row.group_id;
+        Self {
+            id: detail.row.id.clone(),
+            group: false,
+            deleted: model::deleted(groups, parent),
+            parent: Some(parent.clone()),
+            trash: groups.first().is_some_and(|g| g.trash_enabled),
+            targets: model::targets(groups, parent, None),
+        }
+    }
+
+    pub fn group(group: &kivarion_core::Group, groups: &[kivarion_core::Group]) -> Self {
+        let parent = group.parent_id.clone();
+        Self {
+            id: group.id.clone(),
+            group: true,
+            deleted: model::deleted(groups, &group.id),
+            trash: group.trash_enabled,
+            targets: parent
+                .as_deref()
+                .map(|parent| model::targets(groups, parent, Some(&group.id)))
+                .unwrap_or_default(),
+            parent,
+        }
+    }
+}
+
+pub fn subject_menu(
+    menu: PopupMenu,
+    subject: &Rc<Subject>,
+    desk: &WeakEntity<Desk>,
+    w: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    fn item(
+        label: impl Into<SharedString>,
+        subject: &Rc<Subject>,
+        desk: &WeakEntity<Desk>,
+        action: impl Fn() -> Action + 'static,
+    ) -> PopupMenuItem {
+        let (subject, desk) = (subject.clone(), desk.clone());
+        PopupMenuItem::new(label).on_click(move |_, w, cx| {
+            let (id, action) = (subject.id.clone(), action());
+            _ = desk.update(cx, |d, cx| d.relocate(id, subject.group, action, w, cx));
+        })
+    }
+    if subject.deleted && subject.parent.is_none() {
+        return menu;
+    }
+    let mut menu = menu;
+    if subject.deleted {
+        menu = menu.item(item("Restore", subject, desk, || Action::Restore));
+    } else {
+        if subject.group {
+            let desk = desk.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Rename Group…").on_click(move |_, w, cx| {
+                    _ = desk.update(cx, |d, cx| d.name_group(true, w, cx));
+                }),
+            );
+        }
+        if !subject.targets.is_empty() {
+            let (subject, desk) = (subject.clone(), desk.clone());
+            menu = menu.submenu("Move to", w, cx, move |menu, _, _| {
+                subject.targets.iter().fold(
+                    menu.scrollable(true).max_h(px(360.)),
+                    |menu, (id, path)| {
+                        let id = id.clone();
+                        menu.item(item(path.clone(), &subject, &desk, move || {
+                            Action::Move(id.clone())
+                        }))
+                    },
+                )
+            });
+        }
+    }
+    if subject.parent.is_none() {
+        return menu;
+    }
+    menu.separator().item(if subject.deleted || !subject.trash {
+        item("Delete Permanently…", subject, desk, || Action::Permanent)
+    } else {
+        item("Move to Recycle Bin…", subject, desk, || Action::Trash)
+    })
+}

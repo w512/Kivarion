@@ -1,11 +1,19 @@
-//! Kivarion for macOS, Windows and Linux. A trial client: it only reads.
+//! Kivarion for macOS, Windows and Linux.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod ask;
 mod browser;
+mod card;
 mod desk;
+mod draft;
+mod edit;
+mod generate;
+mod look;
 mod model;
+mod save;
 mod secure;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod start;
 
 use desk::Desk;
 use gpui::*;
@@ -15,12 +23,30 @@ use std::path::PathBuf;
 const NAME: &str = "Kivarion";
 const APP_ID: &str = "us.blokhin.kivarion";
 
-actions!(kivarion, [OpenFile, Lock, Find, Quit]);
+actions!(
+    kivarion,
+    [
+        NewDatabase,
+        OpenFile,
+        SaveCopy,
+        NewEntry,
+        NewCard,
+        NewGroup,
+        EditEntry,
+        SaveEntry,
+        Lock,
+        Find,
+        Quit
+    ]
+);
 
 fn bind(cx: &mut App) {
     // Cmd on macOS, Ctrl elsewhere.
-    let keys: [(&str, Box<dyn Action>); 5] = [
+    let keys: [(&str, Box<dyn Action>); 8] = [
         ("secondary-o", Box::new(OpenFile)),
+        ("secondary-n", Box::new(NewEntry)),
+        ("secondary-e", Box::new(EditEntry)),
+        ("secondary-s", Box::new(SaveEntry)),
         ("secondary-l", Box::new(Lock)),
         ("secondary-f", Box::new(Find)),
         ("secondary-q", Box::new(Quit)),
@@ -40,7 +66,13 @@ fn menus(cx: &mut App) {
     cx.set_menus([
         Menu::new(NAME).items([MenuItem::action("Quit Kivarion", Quit)]),
         Menu::new("File").items([
+            MenuItem::action("New Entry", NewEntry),
+            MenuItem::action("New Credit Card", NewCard),
+            MenuItem::action("New Group…", NewGroup),
+            MenuItem::separator(),
+            MenuItem::action("New Database…", NewDatabase),
             MenuItem::action("Open Database…", OpenFile),
+            MenuItem::action("Save Copy…", SaveCopy),
             MenuItem::separator(),
             MenuItem::action("Lock", Lock),
         ]),
@@ -53,6 +85,8 @@ fn menus(cx: &mut App) {
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
+            MenuItem::action("Edit Entry", EditEntry),
+            MenuItem::action("Save Entry", SaveEntry),
             MenuItem::action("Find", Find),
         ]),
     ]);
@@ -63,17 +97,22 @@ fn main() {
         .nth(1)
         .and_then(|path| std::path::absolute(PathBuf::from(path)).ok());
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(look::Art)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_component::init(cx);
+            look::init(cx);
             bind(cx);
             menus(cx);
             let options = WindowOptions {
                 focus: !cfg!(feature = "smoke"),
-                titlebar: Some(TitleBar::title_bar_options()),
+                titlebar: Some(TitlebarOptions {
+                    traffic_light_position: Some(point(px(16.), px(15.))),
+                    ..TitleBar::title_bar_options()
+                }),
+                app_owns_titlebar_drag: true,
                 app_id: Some(APP_ID.into()),
-                window_bounds: Some(WindowBounds::centered(None, size(px(1080.), px(700.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
                 window_min_size: Some(size(px(760.), px(460.))),
                 ..Default::default()
             };

@@ -1,11 +1,17 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
-use crate::{Find, Lock, OpenFile, browser::Browser, model, secure::SecureInput};
+use crate::{
+    EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile, Quit, SaveCopy,
+    SaveEntry,
+    ask::Prompt,
+    browser::Browser,
+    model::{self, Opened},
+    secure::SecureInput,
+    start::Fresh,
+};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, Theme, TitleBar,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::{Input, InputEvent, InputState},
+    ActiveTheme as _, StyledExt as _, Theme, TitleBar,
+    input::{InputEvent, InputState},
     v_flex,
 };
 use kivarion_core::Session;
@@ -16,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+/// Room for the search field in the title bar.
+pub const BAR: Pixels = px(46.);
 const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
 pub struct Desk {
@@ -27,7 +35,14 @@ pub struct Desk {
     /// The attempt under way. Dropping it makes a late answer worthless.
     pub opening: Option<Arc<Session>>,
     pub browser: Option<Browser>,
+    /// The form for a new database.
+    pub fresh: Option<Fresh>,
+    /// Suggested as the file name of a database that has no file yet.
+    pub new_name: String,
     pub error: Option<SharedString>,
+    pub prompt: Option<Prompt>,
+    /// Data is hidden and commands wait while a write or a copy finishes.
+    pub covered: bool,
     pub secure: SecureInput,
     hasher: RandomState,
     /// Hash of a secret this window put on the clipboard.
@@ -44,18 +59,29 @@ impl Desk {
         .detach();
         // What is shown on request is hidden once another app comes forward.
         cx.observe_window_activation(w, |desk, w, cx| {
-            if !w.is_window_active() {
+            let away = !w.is_window_active();
+            if away {
                 desk.conceal(w, cx);
+            }
+            if let Some(generator) = desk.editor().and_then(|e| e.generator.as_mut()) {
+                generator.hidden = away;
             }
             cx.notify();
         })
         .detach();
         cx.on_app_quit(|desk, cx| {
             desk.forget_copied(cx);
+            desk.write_last();
             desk.close();
             async {}
         })
         .detach();
+        let desk = cx.entity().downgrade();
+        w.on_window_should_close(cx, move |w, cx| {
+            // The window closes by quitting, after the last write.
+            desk.update(cx, |desk, cx| desk.request_quit(w, cx))
+                .is_err()
+        });
         Theme::sync_system_appearance(Some(w), cx);
         let mut desk = Self {
             focus: cx.focus_handle(),
@@ -65,7 +91,11 @@ impl Desk {
             typing,
             opening: None,
             browser: None,
+            fresh: None,
+            new_name: String::new(),
             error: None,
+            prompt: None,
+            covered: false,
             secure: SecureInput::default(),
             hasher: RandomState::new(),
             copied: None,
@@ -111,6 +141,12 @@ impl Desk {
         if let Some(browser) = &mut self.browser {
             browser.revealed = None;
         }
+        if let Some(editor) = self.browser.as_ref().and_then(|b| b.editor.as_ref()) {
+            editor.conceal(w, cx);
+        }
+        if let Some(fresh) = &self.fresh {
+            fresh.conceal(w, cx);
+        }
         self.password
             .update(cx, |input, cx| input.set_masked(true, w, cx));
         cx.notify();
@@ -118,6 +154,9 @@ impl Desk {
 
     pub fn select(&mut self, file: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
         self.close();
+        self.fresh = None;
+        self.prompt = None;
+        self.covered = false;
         self.renew(w, cx);
         self.file = file;
         self.key = None;
@@ -132,8 +171,40 @@ impl Desk {
         self.select(file, w, cx);
     }
 
-    fn choose(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.opening.is_some() {
+    /// Locks after the last write, or asks what to do without one.
+    pub fn request_lock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.is_some() || self.opening.is_some() {
+            self.leave("Lock and Discard", w, cx, |desk, w, cx| desk.lock(w, cx));
+        }
+    }
+
+    pub fn request_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave("Quit and Discard", w, cx, |desk, w, cx| {
+            desk.lock(w, cx);
+            cx.quit();
+        });
+    }
+
+    pub fn show_browser(
+        &mut self,
+        session: Arc<Session>,
+        opened: Opened,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match session.save_status() {
+            Ok(status) => {
+                let mut browser = Browser::new(session, opened, status, w, cx);
+                browser.focus.focus(w, cx);
+                browser.refresh(None, w, cx);
+                self.browser = Some(browser);
+            }
+            Err(error) => self.error = Some(model::message(error).into()),
+        }
+    }
+
+    pub fn choose(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.opening.is_some() || self.prompt.is_some() || self.covered {
             return;
         }
         let answer = cx.prompt_for_paths(PathPromptOptions {
@@ -159,7 +230,10 @@ impl Desk {
                     return;
                 };
                 if !key {
-                    desk.select(Some(path), w, cx);
+                    desk.leave("Open and Discard", w, cx, |desk, w, cx| {
+                        desk.forget_copied(cx);
+                        desk.select(Some(path), w, cx);
+                    });
                 } else if desk.browser.is_none() {
                     desk.key = Some(path);
                     desk.error = None;
@@ -210,10 +284,7 @@ impl Desk {
                     Ok(opened) => {
                         desk.renew(w, cx);
                         desk.key = None;
-                        let mut browser = Browser::new(session.clone(), opened, w, cx);
-                        browser.focus.focus(w, cx);
-                        browser.refresh(w, cx);
-                        desk.browser = Some(browser);
+                        desk.show_browser(session.clone(), opened, w, cx);
                     }
                     Err(error) => {
                         session.lock();
@@ -253,114 +324,6 @@ impl Desk {
             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
         }
     }
-
-    fn render_unlock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.opening.is_some();
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let name = |path: &PathBuf| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
-        v_flex().size_full().items_center().justify_center().child(
-            v_flex()
-                .w(px(360.))
-                .p_8()
-                .gap_4()
-                .rounded_xl()
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(div().text_2xl().font_semibold().child("Kivarion"))
-                        .child(div().text_color(muted).child(if self.file.is_some() {
-                            "Unlock your database"
-                        } else {
-                            "Open a KeePass database"
-                        })),
-                )
-                .when_some(self.file.as_ref(), |card, file| {
-                    card.child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_medium()
-                                    .child(name(file)),
-                            )
-                            .child(
-                                Button::new("change")
-                                    .label("Change…")
-                                    .ghost()
-                                    .small()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|d, _, w, cx| d.choose(false, w, cx))),
-                            ),
-                    )
-                    .child(Input::new(&self.password).mask_toggle().disabled(busy))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("key")
-                                    .label(
-                                        self.key.as_ref().map_or("Choose key file…".into(), name),
-                                    )
-                                    .ghost()
-                                    .small()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|d, _, w, cx| d.choose(true, w, cx))),
-                            )
-                            .child(div().flex_1())
-                            .when(self.key.is_some(), |row| {
-                                row.child(
-                                    Button::new("no-key")
-                                        .icon(IconName::Close)
-                                        .tooltip("Remove key file")
-                                        .ghost()
-                                        .small()
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|d, _, _, cx| {
-                                            d.key = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-                })
-                .when_some(self.error.clone(), |card, error| {
-                    card.child(div().text_sm().text_color(danger).child(error))
-                })
-                .child(if busy {
-                    Button::new("cancel")
-                        .label("Unlocking… Cancel")
-                        .on_click(cx.listener(|d, _, w, cx| d.lock(w, cx)))
-                } else if self.file.is_some() {
-                    Button::new("unlock")
-                        .label("Unlock")
-                        .primary()
-                        .on_click(cx.listener(|d, _, w, cx| d.unlock(w, cx)))
-                } else {
-                    Button::new("open")
-                        .label("Open Database…")
-                        .primary()
-                        .on_click(cx.listener(|d, _, w, cx| d.choose(false, w, cx)))
-                })
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Trial version. It only reads and never changes your file."),
-                ),
-        )
-    }
 }
 
 impl Focusable for Desk {
@@ -371,37 +334,80 @@ impl Focusable for Desk {
 
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let typing = self.browser.is_none()
-            && w.is_window_active()
-            && self.password.focus_handle(cx).is_focused(w);
-        self.secure.set(typing);
+        let typing = match &self.browser {
+            None => match &self.fresh {
+                Some(fresh) => fresh.typing_secret(w, cx),
+                None => self.password.focus_handle(cx).is_focused(w),
+            },
+            Some(browser) => {
+                let editor = browser.editor.as_ref();
+                editor.is_some_and(|editor| editor.typing_secret(w, cx))
+            }
+        };
+        self.secure.set(typing && w.is_window_active());
         let title = self
             .file
             .as_ref()
             .and_then(|f| f.file_name())
-            .map_or("Kivarion".into(), |n| n.to_string_lossy().into_owned());
-        let body = if self.browser.is_some() {
+            .map(|n| n.to_string_lossy().into_owned());
+        let title = title.unwrap_or_else(|| match &self.browser {
+            Some(_) => self.new_name.clone(),
+            None => "Kivarion".into(),
+        });
+        let body = if self.covered {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("Saving changes…")
+                .into_any_element()
+        } else if self.browser.is_some() {
             self.render_browser(w, cx).into_any_element()
         } else {
-            self.render_unlock(cx).into_any_element()
+            self.render_start(cx).into_any_element()
         };
         v_flex()
             .size_full()
+            .relative()
             .track_focus(&self.focus)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|d, _: &OpenFile, w, cx| d.choose(false, w, cx)))
-            .on_action(cx.listener(|d, _: &Lock, w, cx| {
-                if d.browser.is_some() || d.opening.is_some() {
-                    d.lock(w, cx);
+            .on_action(cx.listener(|d, _: &Lock, w, cx| d.request_lock(w, cx)))
+            .on_action(cx.listener(|d, _: &Quit, w, cx| d.request_quit(w, cx)))
+            .on_action(cx.listener(|d, _: &NewDatabase, w, cx| d.begin_database(w, cx)))
+            .on_action(cx.listener(|d, _: &NewEntry, w, cx| d.new_entry(false, w, cx)))
+            .on_action(cx.listener(|d, _: &NewCard, w, cx| d.new_entry(true, w, cx)))
+            .on_action(cx.listener(|d, _: &NewGroup, w, cx| d.name_group(false, w, cx)))
+            .on_action(cx.listener(|d, _: &EditEntry, w, cx| d.edit_entry(w, cx)))
+            .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
+            .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {
+                if d.free() {
+                    d.save_entry(w, cx);
                 }
             }))
             .on_action(cx.listener(|d, _: &Find, w, cx| {
-                if let Some(browser) = &d.browser {
+                if let Some(browser) = d.browser.as_ref().filter(|_| d.free()) {
                     browser.search.update(cx, |input, cx| input.focus(w, cx));
                 }
             }))
-            .child(TitleBar::new().child(div().text_sm().child(title)))
+            .child(
+                TitleBar::new()
+                    .h(BAR)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl_1()
+                            .truncate()
+                            .font_semibold()
+                            .child(title),
+                    )
+                    .when(!self.covered, |bar| bar.children(self.render_tools(cx)))
+                    .child(div().w_3().flex_shrink_0()),
+            )
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_prompt(cx))
     }
 }
