@@ -6,6 +6,7 @@ use crate::{
     edit::{Editor, Subject, subject_menu},
     extra::Panel,
     look,
+    memory::Rekeyed,
     model::{self, Line, Opened, Order},
     quick::Preview,
     vault::vault_menu,
@@ -57,6 +58,7 @@ pub struct Browser {
     pub panel: Option<Panel>,
     pub preview: Option<Preview>,
     pub moved: Option<Moved>,
+    pub rekeyed: Option<Rekeyed>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
     /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
@@ -126,6 +128,7 @@ impl Browser {
             panel: None,
             preview: None,
             moved: None,
+            rekeyed: None,
             revealed: None,
             pictures: RefCell::default(),
             listing: None,
@@ -339,7 +342,7 @@ impl Desk {
         });
     }
 
-    fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
+    pub fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
         if let Some(browser) = &mut self.browser {
             browser.order = order;
             _ = self.settings.change(|values| values.order = order);
@@ -1040,6 +1043,8 @@ impl Desk {
                 .child("Select an entry")
                 .into_any_element(),
         };
+        let widths = self.settings.values().widths();
+        let desk = cx.entity().downgrade();
         v_flex()
             .size_full()
             .relative()
@@ -1053,16 +1058,23 @@ impl Desk {
             })
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("columns")
+                    h_resizable(("columns", self.layout))
+                        .on_resize(move |state, _, cx| {
+                            let sizes = state.read(cx).sizes();
+                            if let [groups, entries, ..] = sizes[..] {
+                                let widths = (groups.as_f32(), entries.as_f32());
+                                _ = desk.update(cx, |desk, _| desk.resized(widths));
+                            }
+                        })
                         .child(
                             resizable_panel()
-                                .size(px(230.))
+                                .size(px(widths.0))
                                 .size_range(px(170.)..px(420.))
                                 .child(groups),
                         )
                         .child(
                             resizable_panel()
-                                .size(px(320.))
+                                .size(px(widths.1))
                                 .size_range(px(215.)..px(520.))
                                 .child(entries),
                         )

@@ -408,6 +408,7 @@ impl Desk {
                         Ok(info) => {
                             browser.info = info;
                             browser.read_status();
+                            desk.may_convert();
                             then(desk, w, cx);
                         }
                         Err(error) => desk.fail(error, cx),

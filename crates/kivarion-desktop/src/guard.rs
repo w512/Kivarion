@@ -93,7 +93,7 @@ impl Desk {
         let (watch, events) = system::watch();
         Self::heed(events, w, cx);
         // For as long as the desk itself is there.
-        cx.on_release(move |_, _| drop(watch)).detach();
+        cx.on_release(move |_, _| _ = &watch).detach();
     }
 
     pub fn heed(mut events: UnboundedReceiver<Leaving>, w: &Window, cx: &mut Context<Self>) {
@@ -139,7 +139,7 @@ impl Desk {
         }
         self.end_drag(w, cx);
         let Some(mut browser) = self.browser.take() else {
-            if self.opening.is_some() {
+            if self.opening.is_some() || self.touching {
                 self.lock(w, cx);
             } else if self.fresh.is_some() {
                 self.select(None, w, cx);
@@ -151,6 +151,7 @@ impl Desk {
         let drafted = browser.editor.take().is_some_and(|e| e.draft.changed());
         browser.read_status();
         let session = browser.session.clone();
+        let rekeyed = browser.rekeyed.take();
         if !browser.dirty() {
             session.lock();
             return self.locked(drafted, w, cx);
@@ -195,6 +196,13 @@ impl Desk {
             let lost = work.await;
             _ = desk.update_in(cx, |desk, w, cx| {
                 desk.locking = None;
+                // Nobody is asked for a finger now. A password kept for Touch
+                // ID that is too old is noticed at the next unlock.
+                if let Some((new, file)) = rekeyed.zip(desk.file.clone())
+                    && lost.is_none()
+                {
+                    desk.key_changed(&file, &new);
+                }
                 if let Some((problem, recovery)) = lost {
                     let problem = problem
                         .unwrap_or_else(|| "The last changes were not saved to the file.".into());

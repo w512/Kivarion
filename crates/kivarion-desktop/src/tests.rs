@@ -1,7 +1,14 @@
 //! The window without a screen, on copies of the public fixtures.
 use crate::{
-    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, bind, desk::Desk, edit::Text,
-    extra::Panel, guard::Activity, settings::Settings, view::View,
+    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, bind,
+    desk::Desk,
+    edit::Text,
+    extra::Panel,
+    guard::Activity,
+    settings::Settings,
+    touch::{Keeper, Refusal},
+    update::Install,
+    view::View,
 };
 use gpui::{
     AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -9,7 +16,15 @@ use gpui::{
 };
 use gpui_component::Root;
 use kivarion_core::{Action, IconChoice, Problem, Session};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use zeroize::Zeroizing;
 
 struct Bench {
     dir: tempfile::TempDir,
@@ -1569,4 +1584,353 @@ fn a_password_copied_from_its_field_is_cleared_too(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(clipboard(cx), "");
     }
+}
+
+/// Stands in for the keychain: what is kept, and what to answer next.
+#[derive(Default)]
+struct Fingers {
+    kept: Mutex<HashMap<String, String>>,
+    refuse: Mutex<Option<Refusal>>,
+}
+
+impl Fingers {
+    fn asked(&self) -> Result<(), Refusal> {
+        self.refuse.lock().unwrap().map_or(Ok(()), Err)
+    }
+
+    fn passwords(&self) -> Vec<String> {
+        self.kept.lock().unwrap().values().cloned().collect()
+    }
+}
+
+impl Keeper for Fingers {
+    fn available(&self) -> bool {
+        true
+    }
+    fn save(&self, secret: &str, account: &str) -> Result<(), Refusal> {
+        self.asked()?;
+        let mut kept = self.kept.lock().unwrap();
+        kept.insert(account.into(), secret.into());
+        Ok(())
+    }
+    fn load(&self, account: &str) -> Result<Zeroizing<String>, Refusal> {
+        self.asked()?;
+        let kept = self.kept.lock().unwrap();
+        let found = kept.get(account).ok_or(Refusal::Missing)?;
+        Ok(Zeroizing::new(found.clone()))
+    }
+    fn delete(&self, account: &str) {
+        self.kept.lock().unwrap().remove(account);
+    }
+    fn delete_all(&self) -> bool {
+        self.kept.lock().unwrap().clear();
+        true
+    }
+}
+
+impl Bench {
+    fn fingers(&self, cx: &mut VisualTestContext) -> Arc<Fingers> {
+        let fingers = Arc::new(Fingers::default());
+        let keeper = fingers.clone();
+        self.desk.update(cx, |d, _| {
+            d.keeper = keeper;
+            d.recall();
+        });
+        fingers
+    }
+
+    fn touch(&self, cx: &mut VisualTestContext) {
+        self.desk
+            .update_in(cx, |d, w, cx| d.unlock_with_touch(w, cx));
+        cx.run_until_parked();
+    }
+
+    fn open(&self, cx: &mut VisualTestContext) -> bool {
+        self.read(cx, |d| d.browser.is_some())
+    }
+
+    fn lock(&self, cx: &mut VisualTestContext) {
+        cx.dispatch_action(Lock);
+        cx.run_until_parked();
+        assert!(!self.open(cx));
+    }
+
+    fn change_password(&self, old: &str, new: &str, cx: &mut VisualTestContext) {
+        self.desk.update_in(cx, |d, w, cx| d.open_key(w, cx));
+        cx.run_until_parked();
+        self.desk.update_in(cx, |d, w, cx| {
+            let form = d.key_form().unwrap();
+            let inputs = [&form.current, &form.password, &form.again].map(|s| s.input.clone());
+            for (input, text) in inputs.iter().zip([old, new, new]) {
+                input.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
+            }
+            d.submit_key(w, cx);
+        });
+        cx.run_until_parked();
+        assert!(self.desk.update(cx, |d, _| d.key_form().is_none()));
+    }
+}
+
+#[gpui::test]
+fn touch_id_opens_a_database_until_its_password_is_another(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    let fingers = bench.fingers(cx);
+    bench.touch(cx);
+    assert!(!bench.open(cx), "nothing is kept yet");
+    bench.desk.update(cx, |d, cx| d.want_touch(true, cx));
+    bench.unlock("wrong", cx);
+    assert!(fingers.passwords().is_empty());
+    bench.unlock("123", cx);
+    assert_eq!(fingers.passwords(), ["123"]);
+    bench.lock(cx);
+
+    *fingers.refuse.lock().unwrap() = Some(Refusal::Cancelled);
+    bench.touch(cx);
+    assert!(bench.read(cx, |d| !d.touching && d.error.is_none() && d.touch_id));
+    *fingers.refuse.lock().unwrap() = None;
+    bench.touch(cx);
+    assert!(bench.open(cx));
+
+    // The new password is kept once the file has it.
+    bench.change_password("123", "456", cx);
+    bench.session(cx).flush().unwrap();
+    bench.lock(cx);
+    assert_eq!(fingers.passwords(), ["456"]);
+    bench.touch(cx);
+    assert!(bench.open(cx));
+    bench.lock(cx);
+
+    // Changed by another program.
+    *fingers.kept.lock().unwrap().values_mut().next().unwrap() = "old".into();
+    bench.touch(cx);
+    assert!(!bench.open(cx));
+    assert!(bench.read(cx, |d| !d.touch_id && d.error.is_some()));
+    assert!(fingers.passwords().is_empty());
+    bench.unlock("456", cx);
+    assert!(fingers.passwords().is_empty(), "only when wanted again");
+    bench.lock(cx);
+    bench.desk.update(cx, |d, cx| d.want_touch(true, cx));
+    bench.unlock("456", cx);
+    bench.lock(cx);
+    assert_eq!(fingers.passwords(), ["456"]);
+    bench.desk.update(cx, |d, cx| d.want_touch(false, cx));
+    cx.run_until_parked();
+    assert!(fingers.passwords().is_empty(), "turned off at once");
+}
+
+#[gpui::test]
+fn a_finger_given_after_a_lock_opens_nothing(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    bench.fingers(cx);
+    bench.desk.update(cx, |d, cx| d.want_touch(true, cx));
+    bench.unlock("123", cx);
+    bench.lock(cx);
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.unlock_with_touch(w, cx);
+        assert!(d.touching);
+        // Typing meanwhile does not start a second attempt.
+        d.unlock(w, cx);
+        assert!(d.opening.is_none());
+        d.auto_lock("Test.", w, cx);
+        assert!(!d.touching);
+    });
+    cx.run_until_parked();
+    assert!(!bench.open(cx));
+    assert!(bench.read(cx, |d| d.opening.is_none() && d.dialogs == 0));
+}
+
+#[gpui::test]
+fn a_key_that_is_not_in_the_file_changes_nothing_remembered(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    let fingers = bench.fingers(cx);
+    bench.desk.update(cx, |d, cx| d.want_touch(true, cx));
+    bench.unlock("123", cx);
+    // Another program changes the file, so the new key cannot be written.
+    let file = bench.dir.path().join("Example.kdbx");
+    let other = Session::default();
+    other.open_vault(&file, Some("123".into()), None).unwrap();
+    let root = other.list_groups().unwrap()[0].id.clone();
+    let fields = [("Title".into(), "Theirs".into())].into();
+    other.save_entry(None, root, fields).unwrap();
+    other.flush().unwrap();
+    other.lock();
+    bench.change_password("123", "456", cx);
+    _ = bench.session(cx).flush();
+    cx.run_until_parked();
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.browser.as_mut().unwrap().read_status();
+        d.key_saved(w, cx);
+        assert!(d.browser.as_ref().unwrap().rekeyed.is_some());
+    });
+    cx.run_until_parked();
+    assert_eq!(fingers.passwords(), ["123"]);
+    bench.desk.update(cx, |d, cx| d.retry(cx));
+    bench.desk.update_in(cx, |d, w, cx| d.reload(w, cx));
+    bench.answer("Discard unsaved changes and reload the file?", 0, cx);
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().rekeyed.is_none()));
+    assert_eq!(fingers.passwords(), ["123"]);
+}
+
+#[gpui::test]
+fn a_key_file_and_a_consent_are_remembered_until_forgotten(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    let fingers = bench.fingers(cx);
+    let key = bench.dir.path().join("a.key");
+    std::fs::write(&key, "key file").unwrap();
+    bench.unlock("123", cx);
+    bench.desk.update_in(cx, |d, w, cx| d.open_key(w, cx));
+    cx.run_until_parked();
+    bench.desk.update_in(cx, |d, w, cx| {
+        let form = d.key_form().unwrap();
+        form.mode = crate::vault::KeyFile::Replace;
+        form.key = Some(key.clone());
+        let current = form.current.input.clone();
+        current.update(cx, |input, cx| input.set_value("123", w, cx));
+        d.submit_key(w, cx);
+    });
+    cx.run_until_parked();
+    bench.lock(cx);
+    assert_eq!(bench.read(cx, |d| d.key.clone()), Some(key.clone()));
+    bench.desk.update(cx, |d, cx| d.want_touch(true, cx));
+    bench.unlock("123", cx);
+    assert!(bench.open(cx));
+    bench.lock(cx);
+
+    // The first change to a KDBX 4.0 database asks once.
+    let old = copy(&bench.dir, "TestDatabase.kdbx");
+    for asks in [true, false] {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.select(Some(old.clone()), w, cx));
+        assert_eq!(bench.read(cx, |d| d.key.clone()), None);
+        bench.unlock("123", cx);
+        cx.dispatch_action(NewEntry);
+        cx.run_until_parked();
+        assert_eq!(bench.read(cx, |d| d.prompt.is_some()), asks);
+        if asks {
+            bench.answer("Convert this database to KDBX 4.1?", 0, cx);
+        }
+        bench.lock(cx);
+    }
+
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.open_settings(w, cx);
+        d.ask_forget(false, w, cx);
+    });
+    bench.answer("Forget all databases?", 1, cx);
+    assert_eq!(fingers.passwords(), ["123"]);
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.set_option(w, cx, |values| values.counts = false);
+        d.ask_forget(false, w, cx);
+    });
+    bench.answer("Forget all databases?", 0, cx);
+    assert!(fingers.passwords().is_empty());
+    let first = bench.dir.path().join("Example.kdbx");
+    bench.desk.update_in(cx, |d, w, cx| {
+        assert!(d.outcome.is_some() && !d.settings.values().counts);
+        d.select(Some(first), w, cx);
+        assert!(d.key.is_none() && !d.touch_id);
+        d.ask_forget(true, w, cx);
+    });
+    bench.answer("Reset all settings?", 0, cx);
+    assert!(bench.read(cx, |d| d.settings.values().counts));
+}
+
+#[gpui::test]
+fn a_site_icon_is_fetched_on_request_only(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let sent = Arc::new(Mutex::new(vec![]));
+    let (log, icon) = (sent.clone(), include_bytes!("../assets/icon.png"));
+    bench.desk.update(cx, |d, _| {
+        d.fetch = Arc::new(move |domain| {
+            log.lock().unwrap().push(domain.to_owned());
+            (domain != "none.example").then(|| icon[..].to_vec())
+        });
+    });
+    let add = |address: &str, cx: &mut VisualTestContext| {
+        cx.dispatch_action(NewEntry);
+        cx.run_until_parked();
+        bench.type_in("Title", address, cx);
+        bench.type_in("URL", address, cx);
+        cx.dispatch_action(SaveEntry);
+        cx.run_until_parked();
+        bench.desk.update_in(cx, |d, w, cx| d.open_icons(w, cx));
+        cx.run_until_parked();
+    };
+    let download = |cx: &mut VisualTestContext| {
+        bench.desk.update_in(cx, |d, w, cx| d.download_icon(w, cx));
+        cx.run_until_parked();
+    };
+    let iconed = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let browser = d.browser.as_ref().unwrap();
+            browser.detail.as_ref().unwrap().row.custom_icon.is_some()
+        })
+    };
+    add("https://a.example/login?token=1", cx);
+    download(cx);
+    assert!(sent.lock().unwrap().is_empty(), "off by default");
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.set_option(w, cx, |values| values.site_icons = true);
+        d.download_icon(w, cx);
+        // Cancelled before the answer.
+        d.close_panel(w, cx);
+    });
+    cx.run_until_parked();
+    assert!(!iconed(cx));
+    bench.desk.update_in(cx, |d, w, cx| d.open_icons(w, cx));
+    cx.run_until_parked();
+    download(cx);
+    assert!(iconed(cx));
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().panel.is_none()));
+    assert_eq!(*sent.lock().unwrap(), ["a.example", "a.example"]);
+
+    add("none.example", cx);
+    download(cx);
+    assert!(!iconed(cx));
+    assert!(bench.read(cx, |d| d.error.is_some()));
+}
+
+#[gpui::test]
+fn an_update_waits_for_the_last_write_or_is_given_up(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let (tell, asked) = futures::channel::mpsc::unbounded();
+    let answers = Rc::new(RefCell::new(vec![]));
+    let install = || {
+        let answers = answers.clone();
+        let install = Install::new(move |go_on| answers.borrow_mut().push(go_on));
+        tell.unbounded_send(install).unwrap();
+    };
+    bench
+        .desk
+        .update_in(cx, |_, w, cx| Desk::heed_updates(asked, w, cx));
+    // An open draft: the person stays with it.
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Draft", cx);
+    install();
+    cx.run_until_parked();
+    let last = bench.read(cx, |d| d.prompt.as_ref().unwrap().choices.len() - 1);
+    assert!(answers.borrow().is_empty());
+    bench.desk.update_in(cx, |d, w, cx| d.answer(last, w, cx));
+    cx.run_until_parked();
+    assert_eq!(*answers.borrow(), [false]);
+    assert!(bench.open(cx));
+
+    // A question of the app is open.
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.ask_forget(false, w, cx));
+    install();
+    cx.run_until_parked();
+    assert_eq!(*answers.borrow(), [false, false]);
+    bench.answer("Forget all databases?", 1, cx);
+
+    cx.dispatch_action(SaveEntry);
+    install();
+    cx.run_until_parked();
+    assert_eq!(*answers.borrow(), [false, false, true]);
+    assert!(!bench.open(cx));
+    let file = bench.dir.path().join("Example.kdbx");
+    assert_eq!(stored_titles(&file), ["Draft"]);
 }

@@ -227,6 +227,7 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             }
             _ = desk.update_in(cx, |d, w, cx| {
                 d.settle(w, cx, |_, _, _| {});
+                d.set_option(w, cx, |v| v.site_icons = true);
                 d.open_icons(w, cx);
             });
             picture("icons", cx).await;
@@ -251,6 +252,14 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 d.open_settings(w, cx);
             });
             picture("settings", cx).await;
+            let wheel = |lines: f32| ScrollEvent {
+                position: point(px(560.), px(360.)),
+                delta: ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            };
+            send(PlatformInput::Scroll(wheel(-100.)), cx);
+            picture("settings end", cx).await;
+            send(PlatformInput::Scroll(wheel(100.)), cx);
             for accent in crate::look::Accent::ALL {
                 _ = desk.update_in(cx, |d, w, cx| d.set_option(w, cx, |v| v.accent = accent));
                 picture(accent.name(), cx).await;
@@ -263,6 +272,14 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             _ = desk.update_in(cx, |d, w, cx| {
                 d.close_panel(w, cx);
                 d.request_lock(w, cx);
+            });
+            desk.update(cx, |d, cx| {
+                // As on a computer with Touch ID.
+                d.touch_ready = true;
+                d.want_touch(true, cx);
+                if let Some(file) = d.file.clone() {
+                    _ = d.settings.change(|v| v.bind(&file, |b| b.touch_id = true));
+                }
             });
             picture("locked", cx).await;
             _ = desk.update_in(cx, |d, w, cx| d.begin_database(w, cx));

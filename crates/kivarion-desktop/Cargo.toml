@@ -19,17 +19,30 @@ futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+tempfile = "3"
+# With ring: aws-lc, the default, needs CMake and NASM to build on Windows.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2"
 zeroize = "1"
 
+# The settings of Kivarion 1.8, see src/legacy.rs.
+[target.'cfg(unix)'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 raw-window-handle = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+wl-clipboard-rs = "0.9"
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+rusty-leveldb = "4"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -42,5 +55,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+rusty-leveldb = "4"
 gpui = { version = "=0.3.0", features = ["test-support"] }
-tempfile = "3"

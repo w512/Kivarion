@@ -2,7 +2,9 @@
 use crate::{
     desk::Desk,
     look::{self, Accent, Appearance},
+    quick,
     settings::Values,
+    update,
 };
 use gpui::*;
 use gpui_component::{
@@ -99,6 +101,7 @@ impl Desk {
             return;
         }
         self.options = true;
+        self.outcome = None;
         self.panel_focus.focus(w, cx);
         cx.notify();
     }
@@ -118,6 +121,10 @@ impl Desk {
     pub fn focus_lost(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let open = self.browser.is_some() || self.opening.is_some();
         if open && self.settings.values().lock_on_focus_loss && self.dialogs == 0 {
+            // A window of Sparkle is not another app, but one may follow it.
+            if cfg!(target_os = "macos") && !cfg!(test) && quick::in_front() {
+                return self.look_again(w, cx);
+            }
             self.clear_later(cx);
             let reason = "The database was locked when you switched to another app.";
             self.lock_keeping_copied(reason, w, cx);
@@ -130,6 +137,10 @@ impl Desk {
 
     pub fn dialog_closed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.dialogs = self.dialogs.saturating_sub(1);
+        self.look_again(w, cx);
+    }
+
+    fn look_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(w, async move |desk, cx| {
             // The window needs a moment to get the focus back.
             let pause = Duration::from_secs(1);
@@ -185,6 +196,41 @@ impl Desk {
                     d.set_option(w, cx, |values| set(values, on));
                 })),
         )
+    }
+
+    fn render_updates(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let section = v_flex().child(header("Updates"));
+        let button = |id: &'static str, label: &'static str| {
+            let button = Button::new(id).label(label).small();
+            div()
+                .py_1()
+                .child(h_flex().child(button.on_click(cx.listener(
+                    |d, _, _, cx| match &d.updater {
+                        Some(updater) => updater.check(),
+                        None => cx.open_url(update::RELEASES),
+                    },
+                ))))
+        };
+        if let Some(updater) = &self.updater {
+            let toggle = Checkbox::new("updates")
+                .label("Look for new versions every day")
+                .checked(updater.automatic())
+                .on_change(cx.listener(|d, on: &bool, _, cx| {
+                    if let Some(updater) = &d.updater {
+                        updater.set_automatic(*on);
+                    }
+                    cx.notify();
+                }));
+            return Some(
+                section
+                    .child(div().py_1p5().child(toggle))
+                    .child(note("Asks GitHub for the list of versions.", cx))
+                    .child(button("check", "Check Now")),
+            );
+        }
+        // On macOS this is a build without the updater.
+        (!cfg!(target_os = "macos"))
+            .then(|| section.child(button("releases", "Open Releases Page")))
     }
 
     pub fn render_settings(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -317,7 +363,63 @@ impl Desk {
                 values.remember_groups,
                 Values::set_remember_groups,
                 cx,
-            ));
+            ))
+            .child(Self::toggle(
+                "keys",
+                "Remember where key files are",
+                values.remember_keys,
+                Values::set_remember_keys,
+                cx,
+            ))
+            .child(header("Network"))
+            .child(Self::toggle(
+                "site-icons",
+                "Offer to download site icons",
+                values.site_icons,
+                |v, on| v.site_icons = on,
+                cx,
+            ))
+            .child(note(
+                "On request the domain of the entry is sent to icon.horse, so that service \
+                 learns which site it is.",
+                cx,
+            ))
+            .children(self.render_updates(cx))
+            .child(header("Saved data"))
+            .child(note(
+                "Kivarion remembers paths of databases and key files on this computer, never \
+                 passwords. Passwords for Touch ID are in the keychain.",
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .py_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("import")
+                            .label("Import from Kivarion 1.8")
+                            .small()
+                            .on_click(cx.listener(|d, _, w, cx| d.import_legacy(w, cx))),
+                    )
+                    .child(
+                        Button::new("forget")
+                            .label("Forget Databases…")
+                            .small()
+                            .on_click(cx.listener(|d, _, w, cx| d.ask_forget(false, w, cx))),
+                    )
+                    .child(
+                        Button::new("reset")
+                            .label("Reset All…")
+                            .small()
+                            .on_click(cx.listener(|d, _, w, cx| d.ask_forget(true, w, cx))),
+                    ),
+            )
+            .children(
+                self.outcome
+                    .clone()
+                    .map(|text| div().id("outcome").role(Role::Status).text_sm().child(text)),
+            );
         let done = h_flex().pt_2().child(div().flex_1()).child(
             Button::new("close-settings")
                 .label("Done")

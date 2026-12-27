@@ -34,6 +34,19 @@ struct Tree {
     collapsed: Vec<String>,
 }
 
+/// What is remembered about one database, found by its path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Bond {
+    vault: PathBuf,
+    /// The key file it was opened with last.
+    pub key_file: Option<PathBuf>,
+    /// Changes may turn it from KDBX 4.0 into 4.1.
+    pub converts: bool,
+    /// Its master password is in the keychain.
+    pub touch_id: bool,
+}
+
 /// How many databases have their groups remembered.
 const TREES: usize = 30;
 
@@ -82,6 +95,12 @@ pub struct Values {
     /// The height given to the notes by hand, in units of the text size.
     pub notes_height: Option<f32>,
     pub remember_groups: bool,
+    pub remember_keys: bool,
+    /// The columns of groups and entries, once resized.
+    pub widths: Option<(f32, f32)>,
+    /// Sends the domain of an entry to icon.horse on request.
+    pub site_icons: bool,
+    bonds: Vec<Bond>,
     /// The database changed last comes first.
     trees: Vec<Tree>,
     notices: Vec<Notice>,
@@ -105,6 +124,10 @@ impl Default for Values {
             last_database: None,
             notes_height: None,
             remember_groups: true,
+            remember_keys: true,
+            widths: None,
+            site_icons: false,
+            bonds: vec![],
             trees: vec![],
             notices: vec![],
         }
@@ -135,6 +158,55 @@ impl Values {
 
     pub fn notes_height(&self) -> Option<f32> {
         self.notes_height.map(|height| height.clamp(3., 80.))
+    }
+
+    pub fn widths(&self) -> (f32, f32) {
+        let (groups, entries) = self.widths.unwrap_or((230., 320.));
+        (groups.clamp(170., 420.), entries.clamp(215., 520.))
+    }
+
+    pub fn bond(&self, vault: &Path) -> Bond {
+        let vault = identity(vault);
+        let bond = self.bonds.iter().find(|b| b.vault == vault);
+        bond.cloned().unwrap_or_default()
+    }
+
+    pub fn bind(&mut self, vault: &Path, change: impl FnOnce(&mut Bond)) {
+        let mut bond = self.bond(vault);
+        bond.vault = identity(vault);
+        change(&mut bond);
+        self.bonds.retain(|b| b.vault != bond.vault);
+        if bond.key_file.is_some() || bond.converts || bond.touch_id {
+            self.bonds.push(bond);
+        }
+    }
+
+    /// Key files of every database: never written over.
+    pub fn key_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.bonds.iter().filter_map(|b| b.key_file.as_ref())
+    }
+
+    pub fn set_remember_keys(&mut self, on: bool) {
+        self.remember_keys = on;
+        if !on {
+            self.bonds.iter_mut().for_each(|b| b.key_file = None);
+            self.bonds.retain(|b| b.converts || b.touch_id);
+        }
+    }
+
+    /// Everything about particular databases, except where their recovery
+    /// copies are.
+    pub fn forget_databases(&mut self) {
+        self.last_database = None;
+        self.trees.clear();
+        self.bonds.clear();
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self {
+            notices: std::mem::take(&mut self.notices),
+            ..Self::default()
+        };
     }
 
     pub fn backups(&self) -> u32 {
@@ -200,6 +272,11 @@ fn default_folder() -> Option<PathBuf> {
     if cfg!(any(test, feature = "smoke")) {
         return None;
     }
+    private_data()
+}
+
+/// Where this user keeps the data of the app. Kivarion 1.8 used it too.
+pub fn private_data() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         std::env::home_dir()?.join("Library/Application Support")
     } else if cfg!(windows) {
@@ -342,6 +419,43 @@ mod tests {
         values.set_remember_groups(false);
         values.keep_collapsed("root", ["bank"].into_iter());
         assert!(values.trees.is_empty());
+    }
+
+    #[test]
+    fn a_database_is_bound_to_its_key_until_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("a.kdbx");
+        std::fs::write(&vault, "").unwrap();
+        let mut values = super::Values::default();
+        values.bind(&vault, |b| {
+            b.key_file = Some("a.key".into());
+            b.converts = true;
+        });
+        // The same file by another path.
+        let again = dir.path().join(".").join("a.kdbx");
+        assert_eq!(values.bond(&again).key_file, Some("a.key".into()));
+        values.set_remember_keys(false);
+        assert_eq!(values.bond(&vault).key_file, None);
+        assert!(values.bond(&vault).converts);
+        values.bind(&vault, |b| b.converts = false);
+        assert!(values.bonds.is_empty());
+
+        values.bind(&vault, |b| b.touch_id = true);
+        values.last_database = Some(vault.clone());
+        values.notices.push(Notice {
+            vault: None,
+            recovery: None,
+            date_ms: 1,
+            reason: "kept".into(),
+        });
+        values.site_icons = true;
+        values.forget_databases();
+        assert_eq!(values.last_database, None);
+        assert!(!values.bond(&vault).touch_id && values.site_icons);
+        values.reset();
+        assert!(!values.site_icons && values.notices.len() == 1);
+        values.widths = Some((9999., 0.));
+        assert_eq!(values.widths(), (420., 215.));
     }
 
     #[test]

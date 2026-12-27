@@ -63,6 +63,18 @@ pub fn copy_secret(text: &str) -> bool {
     !cfg!(test) && platform::copy_secret(text)
 }
 
+/// Takes the text off the clipboard if it is `ours`. False if this is left to
+/// the window library.
+pub fn clear_secret(ours: impl Fn(&str) -> bool) -> bool {
+    #[cfg(target_os = "linux")]
+    return !cfg!(test) && platform::clear_secret(ours);
+    #[cfg(not(target_os = "linux"))]
+    {
+        _ = ours;
+        false
+    }
+}
+
 /// Where a window is drawn anyway.
 #[cfg(not(target_os = "macos"))]
 mod plain {
@@ -272,7 +284,8 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::Tell;
-    use std::{collections::HashMap, thread, time::Duration};
+    use arboard::SetExtLinux as _;
+    use std::{collections::HashMap, sync::Mutex, thread, time::Duration};
     use zbus::{
         MatchRule, Result,
         blocking::{Connection, MessageIterator, Proxy},
@@ -372,9 +385,40 @@ mod platform {
 
     pub use super::plain::{View, redraw, view};
 
-    /// Klipper has a mark of its own, but the library offers text only.
-    pub fn copy_secret(_: &str) -> bool {
-        false
+    static BOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+    /// GPUI gives away plain text only, so another connection does it, with
+    /// the mark of KDE that other clipboard managers know as well. On Wayland
+    /// that takes a protocol which some desktops (GNOME) do not have.
+    fn marks() -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty())
+            || wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
+    }
+
+    pub fn copy_secret(text: &str) -> bool {
+        let Ok(mut board) = BOARD.lock() else {
+            return false;
+        };
+        if board.is_none() && marks() {
+            *board = arboard::Clipboard::new().ok();
+        }
+        board
+            .as_mut()
+            .is_some_and(|board| board.set().exclude_from_history().text(text).is_ok())
+    }
+
+    /// Works for a window without the focus too.
+    pub fn clear_secret(ours: impl Fn(&str) -> bool) -> bool {
+        let Ok(mut board) = BOARD.lock() else {
+            return false;
+        };
+        let Some(board) = board.as_mut() else {
+            return false;
+        };
+        if board.get_text().is_ok_and(|text| ours(&text)) {
+            _ = board.clear();
+        }
+        true
     }
 }
 

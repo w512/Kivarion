@@ -4,6 +4,7 @@ use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
@@ -155,7 +156,7 @@ impl Desk {
     }
 
     fn render_file(&self, file: &Path, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let busy = self.opening.is_some();
+        let busy = self.opening.is_some() || self.touching;
         let (muted, accent) = (cx.theme().muted_foreground, cx.theme().link);
         let (back, border) = (cx.theme().muted, cx.theme().border);
         let name = |path: &Path| {
@@ -172,7 +173,7 @@ impl Desk {
                 .border_1()
                 .border_color(border)
         };
-        vec![
+        let mut rows = vec![
             row()
                 .bg(back)
                 .child(look::symbol(Symbol::Database).small().text_color(accent))
@@ -228,11 +229,24 @@ impl Desk {
                         .on_click(cx.listener(|d, _, w, cx| d.choose(true, w, cx)))
                 })
                 .into_any_element(),
-        ]
+        ];
+        if self.touch_ready {
+            rows.push(
+                Checkbox::new("touch")
+                    .label("Unlock with Touch ID")
+                    .checked(self.touch_id)
+                    .disabled(busy)
+                    .on_change(cx.listener(|d, on: &bool, _, cx| d.want_touch(*on, cx)))
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     pub fn render_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.opening.is_some();
+        let busy = self.opening.is_some() || self.touching;
+        let kept = self.file.as_deref().filter(|_| self.touch_id);
+        let kept = kept.is_some_and(|file| self.settings.values().bond(file).touch_id);
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let (side, back, border) = (theme.sidebar, theme.background, theme.border);
@@ -284,6 +298,13 @@ impl Desk {
                         .label("Open Database…")
                         .primary()
                         .on_click(cx.listener(|d, _, w, cx| d.choose(false, w, cx)))
+                })
+                .when(kept && !busy, |card| {
+                    card.child(
+                        Button::new("use-touch")
+                            .label("Use Touch ID")
+                            .on_click(cx.listener(|d, _, w, cx| d.unlock_with_touch(w, cx))),
+                    )
                 })
                 .when(!busy, |card| {
                     card.child(

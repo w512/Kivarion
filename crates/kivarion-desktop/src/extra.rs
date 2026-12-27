@@ -3,13 +3,13 @@ use crate::{
     browser::Browser,
     desk::Desk,
     look::{self, NAMES},
-    model,
+    model, site,
     vault::{KeyForm, RestoreForm},
     view::View,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -25,7 +25,7 @@ use std::{
 
 /// An attachment above this is worth a question: every save encrypts it again.
 const LARGE: u64 = 10 * 1024 * 1024;
-const ICON_LIMIT: u64 = 256 * 1024;
+const ICON_LIMIT: u64 = site::LIMIT;
 const NOT_AN_IMAGE: &str =
     "This file is not a supported image (PNG, JPEG, GIF, WebP, BMP, ICO or SVG) under 256 KB.";
 
@@ -37,7 +37,10 @@ pub enum Panel {
         versions: Vec<Version>,
         selected: usize,
     },
-    Icons,
+    Icons {
+        /// The request to icon.horse whose answer is awaited.
+        asking: Option<usize>,
+    },
     Restore(RestoreForm),
     Key(KeyForm),
     File {
@@ -349,7 +352,8 @@ impl Desk {
         };
         self.error = None;
         let file = file_name(&path);
-        let keep = self.keys.clone();
+        let mut keep = self.keys.clone();
+        keep.extend(self.settings.values().key_files().cloned());
         let work = cx.background_spawn({
             let session = session.clone();
             async move { session.export_attachment(&id, &name, &path, &keep) }
@@ -460,7 +464,7 @@ impl Desk {
     pub fn open_icons(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit(w, cx, |desk, w, cx| {
             if desk.subject().is_some() {
-                desk.open_panel(Panel::Icons, w, cx);
+                desk.open_panel(Panel::Icons { asking: None }, w, cx);
             }
         });
     }
@@ -482,6 +486,56 @@ impl Desk {
         self.choose_file("Choose", w, cx, move |desk, path, w, cx| {
             desk.icon_from(id, path, w, cx);
         });
+    }
+
+    fn domain(&self) -> Option<String> {
+        site::domain(&self.browser.as_ref()?.detail.as_ref()?.url)
+    }
+
+    /// The panel stays open meanwhile; closing it drops the answer.
+    pub fn download_icon(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(domain) = self.domain().filter(|_| self.settings.values().site_icons) else {
+            return;
+        };
+        let Some((session, id)) = self.subject() else {
+            return;
+        };
+        self.requests += 1;
+        let (number, fetch) = (self.requests, self.fetch.clone());
+        let panel = self.browser.as_mut().and_then(|b| b.panel.as_mut());
+        let Some(Panel::Icons { asking }) = panel else {
+            return;
+        };
+        if asking.replace(number).is_some() {
+            return;
+        }
+        cx.notify();
+        let asked = domain.clone();
+        let work = cx.background_spawn(async move { fetch(&asked) });
+        cx.spawn_in(w, async move |desk, cx| {
+            let data = work.await;
+            _ = desk.update_in(cx, |desk, w, cx| {
+                let panel = desk.browser.as_ref().and_then(|b| b.panel.as_ref());
+                let ours =
+                    matches!(panel, Some(Panel::Icons { asking }) if *asking == Some(number));
+                if !desk.same(&session) || !ours {
+                    return;
+                }
+                desk.close_panel(w, cx);
+                if desk.domain().as_ref() != Some(&domain) || !desk.settings.values().site_icons {
+                    return;
+                }
+                match data.filter(|data| look::picture(data.clone()).is_some()) {
+                    Some(data) => desk.change_entry(id, w, cx, move |session, id| {
+                        let name = Some(domain);
+                        let choice = IconChoice::Image { data, name };
+                        session.set_icon(id, choice).map(|_| ())
+                    }),
+                    None => desk.tell(format!("No icon of {domain} could be downloaded."), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// The size is checked before the file is read.
@@ -767,38 +821,67 @@ impl Desk {
                     Button::new("restore")
                         .label("Restore This Version…")
                         .on_click(cx.listener(|d, _, w, cx| d.ask_restore(w, cx)))
+                        .into_any_element()
                 }),
             ),
-            Panel::Icons => (
-                "Choose Icon".into(),
-                "Standard icons are stored as a number and each app draws them in its own style. \
-                 With the first one the entry shows a letter. An image is stored inside the \
-                 database, up to 256 KB.",
-                self.render_icons(cx),
-                Some(
-                    Button::new("image")
-                        .label("Choose Image…")
-                        .on_click(cx.listener(|d, _, w, cx| d.choose_icon(w, cx))),
-                ),
-            ),
+            Panel::Icons { asking } => {
+                let site = self.settings.values().site_icons;
+                let domain = self.domain().filter(|_| site);
+                (
+                    "Choose Icon".into(),
+                    if site {
+                        "With the first icon the entry shows a letter. An image is stored inside \
+                         the database, up to 256 KB. Downloading a site icon sends the domain of \
+                         the entry, and nothing else, to icon.horse."
+                    } else {
+                        "Standard icons are stored as a number and each app draws them in its own \
+                         style. With the first one the entry shows a letter. An image is stored \
+                         inside the database, up to 256 KB. Icons of web sites can be turned on \
+                         in Settings."
+                    },
+                    self.render_icons(cx),
+                    Some(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("image")
+                                    .label("Choose Image…")
+                                    .disabled(asking.is_some())
+                                    .on_click(cx.listener(|d, _, w, cx| d.choose_icon(w, cx))),
+                            )
+                            .when_some(domain, |row, domain| {
+                                row.child(
+                                    Button::new("site-icon")
+                                        .label("Download Site Icon")
+                                        .tooltip(format!("Sends {domain} to icon.horse"))
+                                        .loading(asking.is_some())
+                                        .on_click(
+                                            cx.listener(|d, _, w, cx| d.download_icon(w, cx)),
+                                        ),
+                                )
+                            })
+                            .into_any_element(),
+                    ),
+                )
+            }
             Panel::Restore(form) => (
                 "Restore Backup".into(),
                 "Backups are copies of this file made before each save, newest first.",
                 self.render_restore(form, cx),
-                Self::restore_button(form, cx),
+                Self::restore_button(form, cx).map(IntoElement::into_any_element),
             ),
             Panel::Key(form) => (
                 "Change Master Key".into(),
                 "The key is replaced when the file is saved. Backups made before that still open with \
                  the old password and key file.",
                 self.render_key(form, cx),
-                Some(Self::key_button(form, cx)),
+                Some(Self::key_button(form, cx).into_any_element()),
             ),
             Panel::File { name, view } => (
                 name.clone(),
                 "",
                 self.render_view(view, cx),
-                Some(Self::export_button(name, cx)),
+                Some(Self::export_button(name, cx).into_any_element()),
             ),
         };
         let reading = matches!(panel, Panel::History { .. } | Panel::File { .. });

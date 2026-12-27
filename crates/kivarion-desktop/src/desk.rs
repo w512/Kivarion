@@ -1,7 +1,7 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
 use crate::{
-    ChangeKey, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile,
-    OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry,
+    ChangeKey, CheckUpdates, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup,
+    OpenFile, OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry,
     ask::Prompt,
     browser::Browser,
     guard::Activity,
@@ -9,7 +9,10 @@ use crate::{
     model::{self, Opened},
     secure::SecureInput,
     settings::{Notice, Settings},
+    site,
     start::Fresh,
+    touch::{self, Keeper},
+    update::Updater,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -24,6 +27,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use zeroize::Zeroizing;
 
 /// Room for the search field in the title bar.
 pub const BAR: Pixels = px(46.);
@@ -65,6 +69,22 @@ pub struct Desk {
     /// Keeps the height of the notes a moment after the last move.
     pub stretching: Option<Task<()>>,
     pub hover: crate::drag::Hover,
+    pub keeper: Arc<dyn Keeper>,
+    /// This computer can ask for a finger.
+    pub touch_ready: bool,
+    /// The person wants to open this file with Touch ID.
+    pub touch_id: bool,
+    /// The question about a finger is open.
+    pub touching: bool,
+    /// Changes with every file and lock, so late answers are recognized.
+    pub ticket: usize,
+    pub fetch: site::Fetch,
+    pub requests: usize,
+    pub updater: Option<Updater>,
+    /// Changes when the columns return to their first widths.
+    pub layout: usize,
+    /// What came of the last command in the settings window.
+    pub outcome: Option<SharedString>,
 }
 
 impl Desk {
@@ -133,7 +153,18 @@ impl Desk {
             clearing: None,
             stretching: None,
             hover: Default::default(),
+            keeper: touch::keeper(),
+            touch_ready: false,
+            touch_id: false,
+            touching: false,
+            ticket: 0,
+            fetch: Arc::new(site::fetch),
+            requests: 0,
+            updater: None,
+            layout: 0,
+            outcome: None,
         };
+        desk.start_updates(w, cx);
         Self::watch_idle(w, cx);
         Self::watch_system(w, cx);
         desk.read_notice();
@@ -205,7 +236,9 @@ impl Desk {
         self.options = false;
         self.renew(w, cx);
         self.file = file;
-        self.key = None;
+        self.ticket += 1;
+        self.touching = false;
+        self.recall();
         self.keys.clear();
         self.read_notice();
         self.error = None;
@@ -265,7 +298,8 @@ impl Desk {
     }
 
     pub fn choose(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.opening.is_some() || self.prompt.is_some() || self.covered || self.options {
+        let busy = self.opening.is_some() || self.touching;
+        if busy || self.prompt.is_some() || self.covered || self.options {
             return;
         }
         self.dialog_opened();
@@ -309,26 +343,40 @@ impl Desk {
     }
 
     pub fn unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let password = self.password.read(cx).value();
+        let password = (!password.is_empty()).then(|| Zeroizing::new(password.to_string()));
+        self.open_with(password, false, w, cx);
+    }
+
+    pub fn open_with(
+        &mut self,
+        password: Option<Zeroizing<String>>,
+        by_touch: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(file) = self.file.clone() else {
             return;
         };
-        if self.opening.is_some() || self.browser.is_some() {
+        if self.opening.is_some() || self.browser.is_some() || self.touching {
             return;
         }
-        let password = self.password.read(cx).value();
-        if password.is_empty() && self.key.is_none() {
+        if password.is_none() && self.key.is_none() {
             self.error = Some("Enter a password or choose a key file.".into());
             cx.notify();
             return;
         }
-        let password = (!password.is_empty()).then(|| password.to_string());
+        let bond = self.settings.values().bond(&file);
+        let new = self.touch_id && !bond.touch_id && !by_touch;
+        let keep = password.clone().filter(|_| new);
+        let password = password.map(|password| password.to_string());
         let key = self.key.clone();
         let session = Arc::new(Session::default());
         self.opening = Some(session.clone());
         self.error = None;
         self.conceal(w, cx);
         let work = cx.background_spawn({
-            let session = session.clone();
+            let (session, file) = (session.clone(), file.clone());
             async move { model::open(&session, &file, password, key) }
         });
         cx.spawn_in(w, async move |desk, cx| {
@@ -344,14 +392,30 @@ impl Desk {
                 }
                 desk.opening = None;
                 match result {
-                    Ok(opened) => {
+                    Ok(mut opened) => {
                         desk.renew(w, cx);
-                        desk.keys = desk.key.take().into_iter().collect();
+                        let key = desk.key.take();
+                        desk.keys = key.clone().into_iter().collect();
+                        desk.bind_key(&file, key);
+                        // Agreed to earlier. Writes nothing before a change.
+                        if opened.info.can_convert
+                            && bond.converts
+                            && let Ok(info) = session.enable_editing()
+                        {
+                            opened.info = info;
+                        }
                         desk.show_browser(session.clone(), opened, w, cx);
+                        if let Some(password) = keep {
+                            desk.save_touch(file, password, w, cx);
+                        }
                     }
                     Err(error) => {
                         session.lock();
-                        desk.error = Some(model::message(error).into());
+                        if by_touch && matches!(error, kivarion_core::Error::Credentials) {
+                            desk.stale_touch(&file, cx);
+                        } else {
+                            desk.error = Some(model::message(error).into());
+                        }
                         desk.password.update(cx, |input, cx| input.focus(w, cx));
                     }
                 }
@@ -399,6 +463,9 @@ impl Desk {
         let Some(hash) = self.copied.take() else {
             return;
         };
+        if crate::system::clear_secret(|text| self.hasher.hash_one(text) == hash) {
+            return;
+        }
         let current = cx.read_from_clipboard().and_then(|item| item.text());
         if current.is_some_and(|text| self.hasher.hash_one(&text) == hash) {
             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
@@ -474,6 +541,7 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &RestoreBackup, w, cx| d.open_restore(w, cx)))
             .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))
             .on_action(cx.listener(|d, _: &OpenSettings, w, cx| d.open_settings(w, cx)))
+            .on_action(cx.listener(|d, _: &CheckUpdates, _, _| d.check_updates()))
             .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
             .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {
                 if d.free() {

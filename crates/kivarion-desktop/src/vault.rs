@@ -3,6 +3,7 @@ use crate::{
     desk::Desk,
     extra::{Panel, date},
     generate::typed_meter,
+    memory::Rekeyed,
     model,
 };
 use gpui::{prelude::FluentBuilder as _, *};
@@ -363,6 +364,12 @@ impl Desk {
         form.busy = true;
         let (mode, current_key) = (form.mode, form.current_key.clone());
         let new_key = form.key.clone().filter(|_| mode == KeyFile::Replace);
+        let new = Rekeyed {
+            revision: 0,
+            password: password.clone().map(Zeroizing::new),
+            mode,
+            key: new_key.clone(),
+        };
         let used: Vec<PathBuf> = current_key.iter().chain(&new_key).cloned().collect();
         let work = cx.background_spawn({
             let session = session.clone();
@@ -382,11 +389,16 @@ impl Desk {
                 if !desk.same(&session) {
                     return;
                 }
-                if result.is_ok() {
+                if let Ok(changed) = &result {
                     desk.keys.extend(used);
                     if let Some(browser) = &mut desk.browser {
+                        if let Some(revision) = *changed {
+                            let new = Rekeyed { revision, ..new };
+                            browser.rekeyed = Some(new.after(browser.rekeyed.take()));
+                        }
                         browser.read_status();
                     }
+                    desk.key_saved(w, cx);
                 }
                 let Some(form) = desk.key_form().filter(|f| f.busy) else {
                     return;

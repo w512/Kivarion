@@ -10,17 +10,22 @@ mod edit;
 mod extra;
 mod generate;
 mod guard;
+mod legacy;
 mod look;
+mod memory;
 mod model;
 mod options;
 mod quick;
 mod save;
 mod secure;
 mod settings;
+mod site;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod start;
 mod system;
+mod touch;
+mod update;
 mod vault;
 mod view;
 
@@ -41,6 +46,7 @@ actions!(
         RestoreBackup,
         ChangeKey,
         OpenSettings,
+        CheckUpdates,
         NewEntry,
         NewCard,
         NewGroup,
@@ -77,11 +83,16 @@ fn bind(cx: &mut App) {
 fn menus(cx: &mut App) {
     use gpui_component::input;
     cx.set_menus([
-        Menu::new(NAME).items([
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::separator(),
-            MenuItem::action("Quit Kivarion", Quit),
-        ]),
+        Menu::new(NAME).items(
+            [
+                Some(MenuItem::action("Settings…", OpenSettings)),
+                update::packaged().then(|| MenuItem::action("Check for Updates…", CheckUpdates)),
+                Some(MenuItem::separator()),
+                Some(MenuItem::action("Quit Kivarion", Quit)),
+            ]
+            .into_iter()
+            .flatten(),
+        ),
         Menu::new("File").items([
             MenuItem::action("New Entry", NewEntry),
             MenuItem::action("New Credit Card", NewCard),
@@ -112,6 +123,10 @@ fn menus(cx: &mut App) {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--keychain-selftest") {
+        return println!("{}", touch::self_test());
+    }
     let file = std::env::args_os()
         .nth(1)
         .and_then(|path| std::path::absolute(PathBuf::from(path)).ok());

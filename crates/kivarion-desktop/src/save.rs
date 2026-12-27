@@ -38,12 +38,13 @@ pub fn watch(session: &Arc<Session>, w: &Window, cx: &mut Context<Desk>) -> Task
     let session = session.clone();
     cx.spawn_in(w, async move |desk, cx| {
         while let Some(status) = statuses.next().await {
-            let followed = desk.update(cx, |desk, cx| {
+            let followed = desk.update_in(cx, |desk, w, cx| {
                 let browser = desk.browser.as_mut();
                 let Some(browser) = browser.filter(|b| Arc::ptr_eq(&b.session, &session)) else {
                     return false;
                 };
                 browser.apply(status);
+                desk.key_saved(w, cx);
                 cx.notify();
                 true
             });
@@ -96,6 +97,10 @@ impl Desk {
                 return then(desk, w, cx);
             };
             browser.read_status();
+            desk.key_saved(w, cx);
+            let Some(browser) = &mut desk.browser else {
+                return then(desk, w, cx);
+            };
             if !browser.dirty() {
                 return then(desk, w, cx);
             }
@@ -122,6 +127,7 @@ impl Desk {
                     }
                     let dirty = browser.dirty();
                     desk.covered = false;
+                    desk.key_saved(w, cx);
                     cx.notify();
                     if dirty {
                         desk.ask_leave(losing, Box::new(then), w, cx);
@@ -255,6 +261,9 @@ impl Desk {
                         let (group, entry) =
                             old.map_or((None, None), |b| (b.group.clone(), b.entry.clone()));
                         source.lock();
+                        if let Some(key) = desk.keys.last().cloned() {
+                            desk.bind_key(&path, Some(key));
+                        }
                         desk.file = Some(path);
                         desk.show_browser(next.clone(), opened, w, cx);
                         if let Some(browser) = &mut desk.browser {
@@ -340,6 +349,8 @@ impl Desk {
                 };
                 browser.editor = None;
                 browser.show(None);
+                // The key goes back to that of the file as well.
+                browser.rekeyed = None;
                 desk.covered = true;
                 desk.error = None;
                 let session = browser.session.clone();
