@@ -1,7 +1,8 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
 use crate::{
-    ChangeKey, CheckUpdates, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup,
-    OpenFile, OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry, ShowLicenses,
+    ChangeKey, CheckUpdates, CloseWindow, CopyPassword, CopyUsername, EditEntry, Find, Lock,
+    Minimize, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile, OpenSettings, Quit,
+    RestoreBackup, SaveCopy, SaveEntry, ShowLicenses, Zoom,
     ask::Prompt,
     browser::Browser,
     guard::Activity,
@@ -12,13 +13,14 @@ use crate::{
     settings::{Notice, Settings},
     site,
     start::Fresh,
+    system,
     touch::{self, Keeper},
     update::Updater,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
     ActiveTheme as _, StyledExt as _, TitleBar,
-    input::{InputEvent, InputState},
+    input::{self, InputEvent, InputState},
     v_flex,
 };
 use kivarion_core::Session;
@@ -51,6 +53,9 @@ pub struct Desk {
     pub prompt: Option<Prompt>,
     /// Data is hidden and commands wait while a write or a copy finishes.
     pub covered: bool,
+    /// Closed by the person, with the app still running.
+    pub hidden: bool,
+    _cover: Option<system::Cover>,
     /// Being written by an automatic lock, already out of the window.
     pub locking: Option<Arc<Session>>,
     pub activity: Activity,
@@ -99,6 +104,7 @@ impl Desk {
         // What is shown on request is hidden once another app comes forward.
         cx.observe_window_activation(w, |desk, w, cx| {
             let away = !w.is_window_active();
+            desk.hidden &= away;
             if away {
                 desk.conceal(w, cx);
             }
@@ -120,8 +126,8 @@ impl Desk {
         .detach();
         let desk = cx.entity().downgrade();
         w.on_window_should_close(cx, move |w, cx| {
-            // The window closes by quitting, after the last write.
-            desk.update(cx, |desk, cx| desk.request_quit(w, cx))
+            // It hides or quits by itself, after the last write.
+            desk.update(cx, |desk, cx| desk.request_close(w, cx))
                 .is_err()
         });
         let settings = Settings::load();
@@ -142,6 +148,8 @@ impl Desk {
             error: None,
             prompt: None,
             covered: false,
+            hidden: false,
+            _cover: system::cover(w),
             locking: None,
             activity: Activity::now(),
             settings,
@@ -270,6 +278,31 @@ impl Desk {
         });
     }
 
+    /// Hides the window and keeps the database open, or quits.
+    pub fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !(cfg!(target_os = "macos") && self.settings.values().keep_running) {
+            return self.request_quit(w, cx);
+        }
+        self.leave("Hide Window", w, cx, |desk, w, cx| {
+            if desk.browser.is_none() {
+                // Nothing typed waits behind a hidden window.
+                let file = desk.file.take();
+                desk.select(file, w, cx);
+            }
+            desk.conceal(w, cx);
+            desk.hidden = true;
+            system::hide(w);
+        });
+    }
+
+    /// A question needs a window to be seen in.
+    pub fn show_window(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.hidden) {
+            w.activate_window();
+            cx.activate(true);
+        }
+    }
+
     pub fn show_browser(
         &mut self,
         session: Arc<Session>,
@@ -284,7 +317,8 @@ impl Desk {
                 let root = ids().next().unwrap_or_default();
                 let collapsed = self.settings.values().collapsed(root, ids());
                 let mut browser = Browser::new(session, opened, status, collapsed, w, cx);
-                browser.order = self.settings.values().order;
+                let values = self.settings.values();
+                (browser.order, browser.reversed) = (values.order, values.reversed);
                 let last = self.file.clone().filter(|_| self.settings.values().reopen);
                 if last.is_some() && last != self.settings.values().last_database {
                     // Only a convenience at the next start.
@@ -537,6 +571,12 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &OpenFile, w, cx| d.choose(false, w, cx)))
             .on_action(cx.listener(|d, _: &Lock, w, cx| d.request_lock(w, cx)))
             .on_action(cx.listener(|d, _: &Quit, w, cx| d.request_quit(w, cx)))
+            .on_action(cx.listener(|d, _: &CloseWindow, w, cx| d.request_close(w, cx)))
+            .on_action(cx.listener(|_, _: &Minimize, w, _| system::minimize(w)))
+            .on_action(cx.listener(|_, _: &Zoom, w, _| w.zoom_window()))
+            .on_action(cx.listener(|d, _: &CopyUsername, _, cx| d.copy_shown("UserName", cx)))
+            .on_action(cx.listener(|d, _: &CopyPassword, _, cx| d.copy_shown("Password", cx)))
+            .on_action(cx.listener(|d, _: &input::Copy, w, cx| d.copy_selected(w, cx)))
             .on_action(cx.listener(|d, _: &NewDatabase, w, cx| d.begin_database(w, cx)))
             .on_action(cx.listener(|d, _: &NewEntry, w, cx| d.new_entry(false, w, cx)))
             .on_action(cx.listener(|d, _: &NewCard, w, cx| d.new_entry(true, w, cx)))

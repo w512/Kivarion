@@ -13,6 +13,7 @@ smoke = ["gpui/test-support", "gpui_platform/test-support"]
 kivarion-core.workspace = true
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui-base = "=1.1.0"
 gpui-component = "=1.1.0"
 gpui-kit-assets = "=1.1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -35,7 +36,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 block2 = "0.6"
 objc2 = "0.6"
 raw-window-handle = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSRange", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

@@ -38,6 +38,7 @@ impl Desk {
         cx: &mut Context<Self>,
         answer: impl FnOnce(&mut Desk, usize, String, &mut Window, &mut Context<Desk>) + 'static,
     ) {
+        self.show_window(w, cx);
         let focus = cx.focus_handle();
         let before = w.focused(cx);
         focus.focus(w, cx);

@@ -3765,6 +3765,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

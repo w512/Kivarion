@@ -1,10 +1,12 @@
 //! The window without a screen, on copies of the public fixtures.
 use crate::{
-    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, ShowLicenses, bind,
+    CloseWindow, CopyPassword, CopyUsername, EditEntry, Lock, NewDatabase, NewEntry, OpenSettings,
+    SaveEntry, ShowLicenses, bind,
     desk::Desk,
     edit::Text,
     extra::Panel,
     guard::Activity,
+    model::Order,
     settings::Settings,
     sparkle::Install,
     touch::{Keeper, Refusal},
@@ -1169,7 +1171,7 @@ fn part_of_the_notes_is_selected_and_copied(cx: &mut TestAppContext) {
     cx.dispatch_action(SaveEntry);
     cx.run_until_parked();
 
-    let bounds = cx.debug_bounds("notes").expect("the notes on screen");
+    let bounds = cx.debug_bounds("value-Notes").expect("the notes on screen");
     let start = bounds.origin + point(px(1.), bounds.size.height / 2.);
     let end = start + point(px(60.), px(0.));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -1954,4 +1956,230 @@ fn an_update_waits_for_the_last_write_or_is_given_up(cx: &mut TestAppContext) {
     assert!(!bench.open(cx));
     let file = bench.dir.path().join("Example.kdbx");
     assert_eq!(stored_titles(&file), ["Draft"]);
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> String {
+    let item = cx.read_from_clipboard();
+    item.and_then(|item| item.text()).unwrap_or_default()
+}
+
+fn click(at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Drags over a value from its left edge and presses the shortcut for Copy.
+fn copy_part(value: &'static str, width: f32, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(value).expect(value);
+    let start = bounds.origin + point(px(1.), bounds.size.height / 2.);
+    let end = start + point(px(width), px(0.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-c");
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn closing_the_window_keeps_the_database_open(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add("Kept", "secret", cx);
+    let name = "Password";
+    bench.desk.update(cx, |d, cx| d.reveal(name, cx));
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.read(cx, |d| {
+        let browser = d.browser.as_ref().expect("an open database");
+        assert!(d.hidden && !d.covered && d.prompt.is_none());
+        assert!(browser.revealed.is_none() && !browser.dirty());
+    });
+    assert!(std::fs::read(&file).unwrap().len() > 100);
+
+    // A draft is asked about before the window goes, and may keep it there.
+    bench.desk.update_in(cx, |d, w, cx| d.show_window(w, cx));
+    cx.dispatch_action(EditEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Changed", cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.answer("Save entry changes?", 2, cx);
+    assert!(bench.read(cx, |d| !d.hidden));
+
+    // What cannot be written is asked about, too.
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    std::fs::write(&file, b"theirs").unwrap();
+    bench.add("Later", "x", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.answer("Changes could not be saved to the file", 2, cx);
+    assert!(bench.read(cx, |d| !d.hidden && d.browser.is_some()));
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.answer("Changes could not be saved to the file", 1, cx);
+    assert!(bench.read(cx, |d| d.hidden && d.browser.is_some()));
+    // The question about quitting brings the hidden window back.
+    cx.dispatch_action(crate::Quit);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| !d.hidden && d.prompt.is_some()));
+    bench.answer("Changes could not be saved to the file", 2, cx);
+
+    // With the other choice closing locks and quits.
+    let session = bench.session(cx);
+    bench.desk.update(cx, |d, _| {
+        d.settings.change(|v| v.keep_running = false).unwrap()
+    });
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.answer("Changes could not be saved to the file", 1, cx);
+    assert!(session.closed());
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_typed_password_does_not_wait_in_a_closed_window(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    bench.password("123", cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    bench.desk.read_with(cx, |d, cx| {
+        assert!(d.hidden && d.file.is_some());
+        assert!(d.password.read(cx).value().is_empty());
+    });
+}
+
+#[gpui::test]
+fn the_list_is_sorted_both_ways(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    for title in ["a", "c", "b"] {
+        bench.add(title, "x", cx);
+    }
+    bench
+        .desk
+        .update(cx, |d, cx| d.sort_by(Order::Title, true, cx));
+    assert_eq!(bench.titles(cx), ["c", "b", "a"]);
+    // The next list and the next database keep it.
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.unlock("123", cx);
+    assert_eq!(bench.titles(cx), ["c", "b", "a"]);
+}
+
+#[gpui::test]
+fn the_search_is_cleared_with_escape_and_gives_the_entry_back(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    for title in ["First", "Second"] {
+        bench.add(title, "x", cx);
+    }
+    let shown = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let detail = d.browser.as_ref().unwrap().detail.as_ref();
+            detail.map(|detail| detail.row.title.clone())
+        })
+    };
+    assert_eq!(shown(cx).as_deref(), Some("Second"));
+    bench.search("Firs", cx);
+    assert_eq!(shown(cx).as_deref(), Some("First"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(bench.titles(cx).len(), 2);
+    assert_eq!(shown(cx).as_deref(), Some("Second"));
+
+    // A click below the rows ends the selection, one on a row does not.
+    let row = cx.debug_bounds("entry-First").unwrap().center();
+    click(row, cx);
+    assert_eq!(shown(cx).as_deref(), Some("First"));
+    let below = cx.debug_bounds("entries").unwrap().bottom_center();
+    click(below - point(px(0.), px(10.)), cx);
+    assert_eq!(shown(cx), None);
+}
+
+#[gpui::test]
+fn copying_is_confirmed_and_a_selected_secret_stays_a_secret(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Example mail", cx);
+    bench.type_in("UserName", "somebody", cx);
+    bench.type_in("Password", "aaaaaaaaaaaaaaaaaaaa", cx);
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    let marked = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let copied = d.browser.as_ref().unwrap().copied.as_ref();
+            copied.map(|(name, _)| name.clone())
+        })
+    };
+
+    cx.dispatch_action(CopyUsername);
+    assert_eq!(clipboard(cx), "somebody");
+    assert_eq!(marked(cx).as_deref(), Some("UserName"));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(marked(cx), None);
+    cx.dispatch_action(CopyPassword);
+    assert_eq!(clipboard(cx).len(), 20);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx), "");
+
+    // Text of the entry is selected like any other and is not cleared.
+    copy_part("title", 40., cx);
+    let part = clipboard(cx);
+    assert!(
+        !part.is_empty() && "Example mail".starts_with(&part),
+        "{part:?}"
+    );
+    copy_part("value-UserName", 30., cx);
+    let part = clipboard(cx);
+    assert!(
+        !part.is_empty() && "somebody".starts_with(&part),
+        "{part:?}"
+    );
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx), part);
+
+    // Nothing can be taken from behind the dots.
+    copy_part("value-Password", 60., cx);
+    assert!(!clipboard(cx).contains('\u{2022}'));
+    bench.desk.update(cx, |d, cx| d.reveal("Password", cx));
+    cx.run_until_parked();
+    copy_part("value-Password", 60., cx);
+    let part = clipboard(cx);
+    assert!(
+        !part.is_empty() && part.bytes().all(|b| b == b'a'),
+        "{part:?}"
+    );
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx), "");
+    // Hidden again, it is not copied from the old selection either.
+    bench.desk.update(cx, |d, cx| d.reveal("Password", cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-c");
+    assert_eq!(clipboard(cx), "");
+}
+
+#[gpui::test]
+fn closing_ends_the_session_where_no_window_is_kept(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.add("Written", "x", cx);
+    let session = bench.session(cx);
+    bench.desk.update(cx, |d, _| {
+        // Only macOS can bring the window back.
+        let on = !cfg!(target_os = "macos");
+        d.settings.change(|v| v.keep_running = on).unwrap();
+    });
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(session.closed() && bench.read(cx, |d| !d.hidden));
+    bench.unlock("123", cx);
+    assert_eq!(bench.titles(cx), ["Written"]);
 }

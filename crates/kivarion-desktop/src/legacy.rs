@@ -13,7 +13,7 @@ use std::{
 
 type Found = HashMap<String, String>;
 
-const WANTED: [&str; 8] = [
+const WANTED: [&str; 9] = [
     "kivarion-autolock-timeout",
     "kivarion-lock-on-focus-loss",
     "kivarion-clipboard-timeout",
@@ -22,6 +22,7 @@ const WANTED: [&str; 8] = [
     "kivarion-theme",
     "kivarion-backup-depth",
     "kivarion-sort-by",
+    "kivarion-sort-desc",
 ];
 
 fn folder() -> Option<PathBuf> {
@@ -168,6 +169,9 @@ pub fn apply(found: &Found, values: &mut Values) -> Vec<&'static str> {
     };
     if let Some(order) = order {
         values.order = order;
+        // Anything but "true" was ascending there, dates too.
+        let descending = text("sort-desc") == Some("true");
+        values.reversed = descending == (order == Order::Title);
         taken.push("sort order");
     }
     if let Some(minutes) = number("autolock-timeout") {
@@ -237,6 +241,7 @@ mod tests {
             ("kivarion-autolock-timeout", "15"),
             ("kivarion-backup-depth", "99"),
             ("kivarion-sort-by", "date"),
+            ("kivarion-sort-desc", "false"),
             ("kivarion-download-site-icons", "true"),
             ("kivarion-clipboard-timeout", "soon"),
             ("kivarion-biometrics-/home/a.kdbx", "true"),
@@ -262,6 +267,17 @@ mod tests {
         let taken = apply(&found, &mut values);
         assert_eq!(taken.len(), 6, "{taken:?}");
         assert_eq!((values.mode, values.order), (Mode::Dark, Order::Created));
+        assert!(values.reversed, "from the oldest");
+        for (by, descending, reversed) in [
+            ("title", "false", false),
+            ("title", "true", true),
+            ("modified", "true", false),
+        ] {
+            let pairs = [("kivarion-sort-by", by), ("kivarion-sort-desc", descending)];
+            let found = pairs.map(|(key, value)| (key.to_owned(), value.to_owned()));
+            apply(&found.into_iter().collect(), &mut values);
+            assert_eq!(values.reversed, reversed, "{by} {descending}");
+        }
         assert_eq!((values.auto_lock(), values.backups()), (15, 20));
         assert_eq!(values.clipboard(), 30, "nonsense is left out");
         assert!(values.site_icons);

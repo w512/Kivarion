@@ -50,6 +50,28 @@ pub fn view(w: &gpui::Window) -> Option<platform::View> {
     if cfg!(test) { None } else { platform::view(w) }
 }
 
+/// Hides a minimised window behind the icon of the app for as long as it lives.
+/// Only the Dock keeps a picture of such a window.
+pub use platform::Cover;
+
+pub fn cover(w: &gpui::Window) -> Option<Cover> {
+    platform::cover(&view(w)?)
+}
+
+pub fn minimize(w: &gpui::Window) {
+    match view(w) {
+        Some(view) => platform::minimize(&view),
+        None => w.minimize_window(),
+    }
+}
+
+/// Takes the window off the screen; `activate_window` brings it back.
+pub fn hide(w: &gpui::Window) {
+    if let Some(view) = view(w) {
+        platform::hide(&view);
+    }
+}
+
 /// For tests: a sender in place of the system, which can see the end of a wait.
 #[cfg(test)]
 pub fn leaving() -> (Leaving, std::sync::mpsc::Receiver<()>) {
@@ -88,23 +110,37 @@ mod plain {
     }
 
     pub fn redraw(_: &View) {}
+
+    pub struct Cover;
+
+    pub fn cover(_: &View) -> Option<Cover> {
+        None
+    }
+
+    pub fn minimize(_: &View) {}
+
+    pub fn hide(_: &View) {}
 }
 
 #[cfg(all(target_os = "macos", feature = "smoke"))]
-pub use platform::pretend_sleep;
+pub use platform::{pretend_sleep, restore, seen};
 
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Tell;
     use objc2::{
         AllocAnyThread as _, DefinedClass as _, class, define_class, msg_send,
+        rc::Allocated,
         rc::Retained,
-        runtime::{AnyObject, NSObject},
+        runtime::{AnyObject, NSObject, Sel},
         sel,
     };
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::ptr;
+    use std::{cell::RefCell, ptr};
+
+    /// NSTextAlignmentCenter, which is another number on Intel.
+    const NS_CENTER: isize = if cfg!(target_arch = "x86_64") { 2 } else { 1 };
 
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {}
@@ -175,6 +211,174 @@ mod platform {
 
     pub type View = Retained<AnyObject>;
 
+    pub struct Minimised {
+        window: Retained<AnyObject>,
+        shown: RefCell<Option<Retained<AnyObject>>>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no requirements for a subclass, and the class
+        // has no Drop of its own.
+        #[unsafe(super(NSObject))]
+        #[name = "KivarionCoverObserver"]
+        #[ivars = Minimised]
+        struct CoverObserver;
+
+        impl CoverObserver {
+            #[unsafe(method(minimising:))]
+            fn minimising(&self, _notification: *mut AnyObject) {
+                let state = self.ivars();
+                if state.shown.borrow().is_none() {
+                    let cover = put_cover(&state.window);
+                    state.shown.replace(cover);
+                }
+            }
+
+            #[unsafe(method(restored:))]
+            fn restored(&self, _notification: *mut AnyObject) {
+                if let Some(cover) = self.ivars().shown.take() {
+                    // SAFETY: a documented call on the main thread.
+                    let _: () = unsafe { msg_send![&*cover, removeFromSuperview] };
+                }
+            }
+        }
+    );
+
+    /// Over the content, drawn at once: the Dock takes its picture before the
+    /// next frame. Asks nothing of the window library, so it does not matter
+    /// what that is doing.
+    fn put_cover(window: &AnyObject) -> Option<Retained<AnyObject>> {
+        // SAFETY: the documented signatures, on the main thread as the
+        // notification of a window is.
+        unsafe {
+            let content: Option<Retained<AnyObject>> = msg_send![window, contentView];
+            let content = content?;
+            let bounds: NSRect = msg_send![&*content, bounds];
+            let all = 2usize | 16;
+            let view: Allocated<AnyObject> = msg_send![class!(NSVisualEffectView), alloc];
+            let view: Retained<AnyObject> = msg_send![view, initWithFrame: bounds];
+            let _: () = msg_send![&*view, setAutoresizingMask: all];
+            let (window_background, active) = (12isize, 1isize);
+            let _: () = msg_send![&*view, setMaterial: window_background];
+            let _: () = msg_send![&*view, setState: active];
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let image: Option<Retained<AnyObject>> = msg_send![&*app, applicationIconImage];
+            if let Some(image) = image {
+                let side = 96.;
+                let place = NSRect::new(
+                    NSPoint::new(
+                        (bounds.size.width - side) / 2.,
+                        (bounds.size.height - side) / 2.,
+                    ),
+                    NSSize::new(side, side),
+                );
+                let icon: Retained<AnyObject> =
+                    msg_send![class!(NSImageView), imageViewWithImage: &*image];
+                let _: () = msg_send![&*icon, setFrame: place];
+                let _: () = msg_send![&*view, addSubview: &*icon];
+            }
+            let _: () = msg_send![&*content, addSubview: &*view];
+            let _: () = msg_send![&*view, display];
+            let _: () = msg_send![class!(CATransaction), flush];
+            Some(view)
+        }
+    }
+
+    pub struct Cover(Retained<CoverObserver>);
+
+    fn center() -> Retained<AnyObject> {
+        // SAFETY: returns the shared center.
+        unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] }
+    }
+
+    pub fn cover(view: &View) -> Option<Cover> {
+        let window = window(view)?;
+        let observer = CoverObserver::alloc().set_ivars(Minimised {
+            window: window.clone(),
+            shown: RefCell::new(None),
+        });
+        // SAFETY: the documented signatures; `Cover` removes the observer
+        // before it lets go of it.
+        unsafe {
+            let observer: Retained<CoverObserver> = msg_send![super(observer), init];
+            for (name, act) in [
+                ("NSWindowWillMiniaturizeNotification", sel!(minimising:)),
+                ("NSWindowDidDeminiaturizeNotification", sel!(restored:)),
+            ] {
+                let name = NSString::from_str(name);
+                let _: () = msg_send![&*center(), addObserver: &*observer, selector: act,
+                    name: &*name, object: &*window];
+            }
+            Some(Cover(observer))
+        }
+    }
+
+    impl Drop for Cover {
+        fn drop(&mut self) {
+            // SAFETY: a documented call for an observer that is alive.
+            let _: () = unsafe { msg_send![&*center(), removeObserver: &*self.0] };
+        }
+    }
+
+    fn window(view: &View) -> Option<Retained<AnyObject>> {
+        // SAFETY: the documented signature of a view.
+        unsafe { msg_send![&**view, window] }
+    }
+
+    /// Later: the app is in the middle of its work, and these call back into it.
+    fn later(target: &AnyObject, action: Sel, argument: Option<&AnyObject>) {
+        // SAFETY: the actions used here take one object; it is retained until
+        // they have run.
+        unsafe {
+            let _: () = msg_send![target, performSelectorOnMainThread: action,
+                withObject: argument, waitUntilDone: false];
+        }
+    }
+
+    pub fn minimize(view: &View) {
+        if let Some(window) = window(view) {
+            later(&window, sel!(miniaturize:), None);
+        }
+    }
+
+    pub fn hide(view: &View) {
+        if let Some(window) = window(view) {
+            later(&window, sel!(orderOut:), None);
+        }
+    }
+
+    /// The license and a link to the source, as the license asks.
+    fn credits() -> Retained<AnyObject> {
+        let text = NSString::from_str(
+            "A password manager for KeePass .kdbx files.\nFree software under the GNU General \
+             Public License, version 3, without any warranty.\nSource code",
+        );
+        let link = NSString::from_str("Source code");
+        let address = NSString::from_str("https://github.com/w512/Kivarion");
+        // SAFETY: the documented signatures; the keys are the values of
+        // NSFontAttributeName and the like. The link is the end of the text.
+        unsafe {
+            let made: Allocated<AnyObject> = msg_send![class!(NSMutableAttributedString), alloc];
+            let made: Retained<AnyObject> = msg_send![made, initWithString: &*text];
+            let all = NSRange::new(0, text.length());
+            let set = |name: &str, value: &AnyObject, range: NSRange| {
+                let name = NSString::from_str(name);
+                let _: () = msg_send![&*made, addAttribute: &*name, value: value, range: range];
+            };
+            let size: f64 = msg_send![class!(NSFont), smallSystemFontSize];
+            let font: Retained<AnyObject> = msg_send![class!(NSFont), systemFontOfSize: size];
+            set("NSFont", &font, all);
+            let color: Retained<AnyObject> = msg_send![class!(NSColor), labelColor];
+            set("NSColor", &color, all);
+            let style: Retained<AnyObject> = msg_send![class!(NSMutableParagraphStyle), new];
+            let _: () = msg_send![&*style, setAlignment: NS_CENTER];
+            set("NSParagraphStyle", &style, all);
+            let end = NSRange::new(text.length() - link.length(), link.length());
+            set("NSLink", &address, end);
+            made
+        }
+    }
+
     pub fn view(w: &gpui::Window) -> Option<View> {
         let handle = HasWindowHandle::window_handle(w).ok()?;
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -187,12 +391,16 @@ mod platform {
     /// The panel of the system, with the name and version from Info.plist.
     /// Later, as it is a window and the app is in the middle of its work.
     pub fn about() {
-        // SAFETY: the shared application exists; the action takes any sender.
+        // SAFETY: the shared application exists; the action takes a dictionary.
         unsafe {
             let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-            let _: () = msg_send![&*app,
-                performSelectorOnMainThread: sel!(orderFrontStandardAboutPanel:),
-                withObject: ptr::null::<AnyObject>(), waitUntilDone: false];
+            let options: Retained<AnyObject> = msg_send![class!(NSDictionary),
+                dictionaryWithObject: &*credits(), forKey: &*NSString::from_str("Credits")];
+            later(
+                &app,
+                sel!(orderFrontStandardAboutPanelWithOptions:),
+                Some(&options),
+            );
         }
     }
 
@@ -220,6 +428,31 @@ mod platform {
             let center: Retained<AnyObject> = msg_send![&*workspace, notificationCenter];
             let name = NSString::from_str("NSWorkspaceWillSleepNotification");
             let _: () = msg_send![&*center, postNotificationName: &*name, object: none];
+        }
+    }
+
+    /// Brings a minimised window back.
+    #[cfg(feature = "smoke")]
+    pub fn restore(view: &View) {
+        if let Some(window) = window(view) {
+            later(&window, sel!(deminiaturize:), None);
+        }
+    }
+
+    /// Whether the window is on the screen, in the Dock, and covered.
+    #[cfg(feature = "smoke")]
+    pub fn seen(view: &View) -> Option<[bool; 3]> {
+        let window = window(view)?;
+        // SAFETY: the documented signatures, on the main thread.
+        unsafe {
+            let visible: bool = msg_send![&*window, isVisible];
+            let minimised: bool = msg_send![&*window, isMiniaturized];
+            let content: Retained<AnyObject> = msg_send![&*window, contentView];
+            let views: Retained<AnyObject> = msg_send![&*content, subviews];
+            let top: Option<Retained<AnyObject>> = msg_send![&*views, lastObject];
+            let covered =
+                top.is_some_and(|top| msg_send![&*top, isKindOfClass: class!(NSVisualEffectView)]);
+            Some([visible, minimised, covered])
         }
     }
 
@@ -271,6 +504,26 @@ mod platform {
                 assert_eq!(read("public.utf8-plain-text").as_deref(), Some("p\u{e4}ss"));
                 assert_eq!(read("org.nspasteboard.ConcealedType").as_deref(), Some(""));
                 let _: () = msg_send![&*board, releaseGlobally];
+            }
+        }
+
+        #[test]
+        fn about_names_the_license_and_links_to_the_source() {
+            let text = credits();
+            // SAFETY: the documented signatures; the last letter is asked.
+            unsafe {
+                let plain: Retained<NSString> = msg_send![&*text, string];
+                let plain = plain.to_string();
+                assert!(plain.contains("version 3, without any warranty"));
+                assert!(plain.ends_with("\nSource code"));
+                let name = NSString::from_str("NSLink");
+                let link = |at: usize| -> Option<Retained<NSString>> {
+                    msg_send![&*text, attribute: &*name, atIndex: at,
+                        effectiveRange: ptr::null_mut::<NSRange>()]
+                };
+                let source = link(plain.len() - 1).map(|link| link.to_string());
+                assert_eq!(source.as_deref(), Some("https://github.com/w512/Kivarion"));
+                assert!(link(0).is_none());
             }
         }
 
@@ -398,7 +651,7 @@ mod platform {
         Ok(())
     }
 
-    pub use super::plain::{View, redraw, view};
+    pub use super::plain::{Cover, View, cover, hide, minimize, redraw, view};
 
     static BOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
@@ -542,7 +795,7 @@ mod platform {
         }
     }
 
-    pub use super::plain::{View, redraw, view};
+    pub use super::plain::{Cover, View, cover, hide, minimize, redraw, view};
 
     pub fn copy_secret(text: &str) -> bool {
         let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -604,7 +857,7 @@ mod platform {
         Watch
     }
 
-    pub use super::plain::{View, redraw, view};
+    pub use super::plain::{Cover, View, cover, hide, minimize, redraw, view};
 
     pub fn copy_secret(_: &str) -> bool {
         false

@@ -127,6 +127,20 @@ pub fn save_label(info: &Info, status: &SaveStatus) -> &'static str {
     }
 }
 
+/// Why nothing can be changed here.
+pub fn read_only(info: &Info) -> Option<&'static str> {
+    if info.editable || info.can_convert {
+        return None;
+    }
+    Some(if info.format.starts_with("KDBX4") {
+        "This database is read-only: it has data that Kivarion does not know, and saving would \
+         lose it."
+    } else {
+        "This database is read-only: Kivarion changes only KDBX 4 files. Another KeePass program \
+         can save it as KDBX 4."
+    })
+}
+
 pub fn problem(status: &SaveStatus) -> Option<String> {
     let detail = status.detail.as_deref().unwrap_or_default();
     Some(match status.problem? {
@@ -246,18 +260,33 @@ impl Order {
         }
     }
 
-    /// Titles from A, dates from the newest. Entries without a date count as
-    /// the oldest; equal ones keep the order of the file.
-    pub fn sort(self, rows: &mut [Row]) {
-        let titles = |a: &Row, b: &Row| natural(&a.title, &b.title);
+    /// The usual direction, then the reversed one.
+    pub fn directions(self) -> [&'static str; 2] {
         match self {
-            Self::Title => rows.sort_by(titles),
-            Self::Created => {
-                rows.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| titles(a, b)))
-            }
-            Self::Modified => {
-                rows.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| titles(a, b)))
-            }
+            Self::Title => ["A to Z", "Z to A"],
+            Self::Created | Self::Modified => ["Newest First", "Oldest First"],
+        }
+    }
+
+    /// Whether the direction stays when `next` is chosen: only between dates.
+    pub fn keeps_direction(self, next: Self) -> bool {
+        self == next || (self != Self::Title && next != Self::Title)
+    }
+
+    /// Titles from A and dates from the newest, unless `reversed`. Entries
+    /// without a date count as the oldest. Those of one date go by title,
+    /// equal titles keep the order of the file.
+    pub fn sort(self, reversed: bool, rows: &mut [Row]) {
+        let titles = |a: &Row, b: &Row| natural(&a.title, &b.title);
+        let turn = |order: Ordering| if reversed { order.reverse() } else { order };
+        let date = |row: &Row| match self {
+            Self::Created => row.created_ms,
+            _ => row.modified_ms,
+        };
+        if self == Self::Title {
+            rows.sort_by(|a, b| turn(titles(a, b)));
+        } else {
+            rows.sort_by(|a, b| turn(date(b).cmp(&date(a))).then_with(|| titles(a, b)));
         }
     }
 }
@@ -439,10 +468,37 @@ mod tests {
             row("Банк", Some(3)),
             row("apple", Some(3)),
         ];
-        Order::Title.sort(&mut rows);
+        Order::Title.sort(false, &mut rows);
         assert_eq!(titles(&rows), ["apple", "Item 9", "item 10", "Банк"]);
-        Order::Created.sort(&mut rows);
+        Order::Title.sort(true, &mut rows);
+        assert_eq!(titles(&rows), ["Банк", "item 10", "Item 9", "apple"]);
+        Order::Created.sort(false, &mut rows);
         assert_eq!(titles(&rows), ["apple", "Банк", "item 10", "Item 9"]);
+        // Equal dates go by title from A in both directions.
+        Order::Created.sort(true, &mut rows);
+        assert_eq!(titles(&rows), ["Item 9", "item 10", "apple", "Банк"]);
+        assert!(Order::Created.keeps_direction(Order::Modified));
+        assert!(!Order::Modified.keeps_direction(Order::Title));
+    }
+
+    #[test]
+    fn a_read_only_file_says_why() {
+        let info = |format: &str, editable, can_convert| Info {
+            id: String::new(),
+            format: format.into(),
+            editable,
+            can_copy: editable,
+            can_convert,
+            autosave: editable,
+            groups: 1,
+            entries: 0,
+        };
+        assert_eq!(read_only(&info("KDBX4.1", true, false)), None);
+        assert_eq!(read_only(&info("KDBX4.0", false, true)), None);
+        let unknown = read_only(&info("KDBX4.1", false, false)).unwrap();
+        assert!(unknown.contains("does not know"));
+        let old = read_only(&info("KDBX3.1", false, false)).unwrap();
+        assert!(old.contains("only KDBX 4"));
     }
 
     #[test]

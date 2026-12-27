@@ -260,7 +260,7 @@ impl Desk {
         let saved = self.error.is_none();
         if reset {
             self.layout += 1;
-            self.sort_by(self.settings.values().order, cx);
+            self.sort_as_chosen(cx);
             if let Some(updater) = &self.updater {
                 updater.set_automatic(false);
             }
@@ -292,7 +292,7 @@ impl Desk {
                 let mut taken = vec![];
                 if let Some(found) = found {
                     desk.set_option(w, cx, |values| taken = legacy::apply(&found, values));
-                    desk.sort_by(desk.settings.values().order, cx);
+                    desk.sort_as_chosen(cx);
                 }
                 let text = if taken.is_empty() {
                     "No settings of Kivarion 1.8 were found.".into()

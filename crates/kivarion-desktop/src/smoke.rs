@@ -25,6 +25,37 @@ async fn sleep(desk: &Entity<Desk>, cx: &mut AsyncWindowContext) {
     }
 }
 
+/// The window goes to the Dock and back, then is closed and brought back.
+#[cfg(target_os = "macos")]
+async fn window(desk: &Entity<Desk>, cx: &mut AsyncWindowContext) {
+    use crate::system;
+    let Ok(Some(view)) = cx.update(|w, _| system::view(w)) else {
+        return;
+    };
+    for (name, step) in [
+        ("minimised", 0),
+        ("restored", 1),
+        ("closed", 2),
+        ("shown", 3),
+    ] {
+        _ = desk.update_in(cx, |d, w, cx| match step {
+            0 => system::minimize(w),
+            1 => system::restore(&view),
+            2 => d.request_close(w, cx),
+            _ => w.activate_window(),
+        });
+        let pause = Duration::from_millis(1500);
+        cx.background_executor().timer(pause).await;
+        let open = desk.read_with(cx, |d, _| d.browser.is_some());
+        let seen = system::seen(&view);
+        println!("smoke: {name}, open {open}, [visible, in the Dock, covered] {seen:?}");
+    }
+    system::about();
+    let pause = Duration::from_millis(700);
+    cx.background_executor().timer(pause).await;
+    println!("smoke: about");
+}
+
 async fn frame(cx: &mut AsyncWindowContext) {
     let (tx, rx) = futures_channel();
     _ = cx.update(|w, _| {
@@ -116,6 +147,12 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
         #[cfg(target_os = "macos")]
         if std::env::var_os("KIVARION_SMOKE_SLEEP").is_some() {
             sleep(&desk, cx).await;
+            _ = cx.update(|_, cx| cx.quit());
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("KIVARION_SMOKE_WINDOW").is_some() {
+            window(&desk, cx).await;
             _ = cx.update(|_, cx| cx.quit());
             return;
         }

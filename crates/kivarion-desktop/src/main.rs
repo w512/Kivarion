@@ -58,13 +58,22 @@ actions!(
         SaveEntry,
         Lock,
         Find,
+        CopyUsername,
+        CopyPassword,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Minimize,
+        Zoom,
+        CloseWindow,
+        ShowWindow,
         Quit
     ]
 );
 
 fn bind(cx: &mut App) {
     // Cmd on macOS, Ctrl elsewhere.
-    let keys: [(&str, Box<dyn Action>); 9] = [
+    let mut keys: Vec<(&str, Box<dyn Action>)> = vec![
         ("secondary-,", Box::new(OpenSettings)),
         ("secondary-o", Box::new(OpenFile)),
         ("secondary-n", Box::new(NewEntry)),
@@ -73,17 +82,52 @@ fn bind(cx: &mut App) {
         ("secondary-l", Box::new(Lock)),
         ("secondary-f", Box::new(Find)),
         ("secondary-q", Box::new(Quit)),
-        ("secondary-w", Box::new(Quit)),
+        ("secondary-w", Box::new(CloseWindow)),
+        ("secondary-b", Box::new(CopyUsername)),
+        ("secondary-shift-c", Box::new(CopyPassword)),
     ];
+    if cfg!(target_os = "macos") {
+        keys.push(("cmd-h", Box::new(Hide)));
+        keys.push(("alt-cmd-h", Box::new(HideOthers)));
+        keys.push(("cmd-m", Box::new(Minimize)));
+    }
     let bindings: Vec<_> = keys
         .into_iter()
         .map(|(key, action)| KeyBinding::load(key, action, None, false, None, cx))
         .collect::<Result<_, _>>()
         .expect("Invalid shortcut");
     cx.bind_keys(bindings);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &About, _| system::about());
+}
+
+/// What still works while the window is hidden and nothing in it can answer.
+fn without_window(window: AnyWindowHandle, desk: WeakEntity<Desk>, cx: &mut App) {
+    type Run = fn(&mut Desk, &mut Window, &mut Context<Desk>);
+    let run = move |run: Run, cx: &mut App| {
+        let desk = desk.clone();
+        // Later, as the window may be at work itself.
+        cx.defer(move |cx| {
+            let done = window.update(cx, |_, w, cx| desk.update(cx, |d, cx| run(d, w, cx)));
+            if !done.is_ok_and(|done| done.is_ok()) {
+                cx.quit();
+            }
+        });
+    };
+    let lock = run.clone();
+    cx.on_action(move |_: &Quit, cx| run(Desk::request_quit, cx));
+    cx.on_action(move |_: &Lock, cx| lock(Desk::request_lock, cx));
+    cx.on_action(|_: &ShowWindow, cx| show(cx));
+}
+
+fn show(cx: &mut App) {
+    for window in cx.windows() {
+        _ = window.update(cx, |_, w, _| w.activate_window());
+    }
+    cx.activate(true);
 }
 
 fn menus(cx: &mut App) {
@@ -96,6 +140,10 @@ fn menus(cx: &mut App) {
                 Some(MenuItem::separator()),
                 Some(MenuItem::action("Settings…", OpenSettings)),
                 update::packaged().then(|| MenuItem::action("Check for Updates…", CheckUpdates)),
+                Some(MenuItem::separator()),
+                Some(MenuItem::action("Hide Kivarion", Hide)),
+                Some(MenuItem::action("Hide Others", HideOthers)),
+                Some(MenuItem::action("Show All", ShowAll)),
                 Some(MenuItem::separator()),
                 Some(MenuItem::action("Quit Kivarion", Quit)),
             ]
@@ -124,9 +172,19 @@ fn menus(cx: &mut App) {
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
+            MenuItem::action("Copy Username", CopyUsername),
+            MenuItem::action("Copy Password", CopyPassword),
+            MenuItem::separator(),
             MenuItem::action("Edit Entry", EditEntry),
             MenuItem::action("Save Entry", SaveEntry),
             MenuItem::action("Find", Find),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::separator(),
+            MenuItem::action("Show Kivarion", ShowWindow),
         ]),
     ]);
 }
@@ -151,45 +209,47 @@ fn main() {
     let file = std::env::args_os()
         .nth(1)
         .and_then(|path| std::path::absolute(PathBuf::from(path)).ok());
-    gpui_platform::application()
+    let app = gpui_platform::application()
         .with_assets(look::Art)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            gpui_component::init(cx);
-            look::init(cx);
-            quick::clear_stale();
-            bind(cx);
-            menus(cx);
-            let options = WindowOptions {
-                focus: !cfg!(feature = "smoke"),
-                titlebar: Some(TitlebarOptions {
-                    traffic_light_position: Some(point(px(16.), px(15.))),
-                    ..TitleBar::title_bar_options()
-                }),
-                app_owns_titlebar_drag: true,
-                app_id: Some(APP_ID.into()),
-                window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
-                window_min_size: Some(size(px(760.), px(460.))),
-                ..Default::default()
-            };
-            let opened = cx.open_window(options, |w, cx| {
-                w.set_window_title(NAME);
-                let desk = cx.new(|cx| Desk::new(file, w, cx));
-                #[cfg(feature = "smoke")]
-                smoke::start(&desk, w, cx);
-                cx.new(|cx| Root::new(desk, w, cx))
-            });
-            cx.spawn(async move |cx| {
-                if let Err(error) = opened.await {
-                    eprintln!("Cannot open a window · {error}");
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-            if !cfg!(feature = "smoke") {
-                cx.activate(true);
-            }
+        .with_quit_mode(QuitMode::LastWindowClosed);
+    app.on_reopen(show);
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        look::init(cx);
+        quick::clear_stale();
+        bind(cx);
+        menus(cx);
+        let options = WindowOptions {
+            focus: !cfg!(feature = "smoke"),
+            titlebar: Some(TitlebarOptions {
+                traffic_light_position: Some(point(px(16.), px(15.))),
+                ..TitleBar::title_bar_options()
+            }),
+            app_owns_titlebar_drag: true,
+            app_id: Some(APP_ID.into()),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
+            window_min_size: Some(size(px(760.), px(460.))),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, |w, cx| {
+            w.set_window_title(NAME);
+            let desk = cx.new(|cx| Desk::new(file, w, cx));
+            without_window(w.window_handle(), desk.downgrade(), cx);
+            #[cfg(feature = "smoke")]
+            smoke::start(&desk, w, cx);
+            cx.new(|cx| Root::new(desk, w, cx))
         });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                eprintln!("Cannot open a window · {error}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        if !cfg!(feature = "smoke") {
+            cx.activate(true);
+        }
+    });
 }
 
 #[cfg(test)]

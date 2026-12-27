@@ -12,6 +12,7 @@ use crate::{
     vault::vault_menu,
 };
 use gpui::{prelude::FluentBuilder as _, *};
+use gpui_base::{SelectableText, TextSelection};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -50,6 +51,7 @@ pub struct Browser {
     pub group: Option<String>,
     query: String,
     pub order: Order,
+    pub reversed: bool,
     pub rows: Vec<Row>,
     rows_scroll: UniformListScrollHandle,
     pub entry: Option<String>,
@@ -61,6 +63,10 @@ pub struct Browser {
     pub rekeyed: Option<Rekeyed>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
+    /// The entry to come back to once the search is cleared.
+    before_search: Option<String>,
+    /// The field just copied, for as long as its button shows a check mark.
+    pub copied: Option<(String, Task<()>)>,
     /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
     pictures: RefCell<HashMap<String, Option<Arc<Image>>>>,
     listing: Option<Task<()>>,
@@ -76,7 +82,11 @@ impl Browser {
         w: &mut Window,
         cx: &mut Context<Desk>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search all entries"));
+        let search = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Search all entries")
+                .clean_on_escape()
+        });
         let searching = cx.subscribe_in(&search, w, |desk, input, event, w, cx| {
             if let (InputEvent::Change, Some(browser)) = (event, &mut desk.browser) {
                 let query = input.read(cx).value().to_string();
@@ -93,8 +103,12 @@ impl Browser {
                         return;
                     };
                     let search = browser.search.clone();
+                    if browser.query.is_empty() {
+                        browser.before_search = browser.entry.clone();
+                    }
                     browser.query = query.clone();
-                    browser.refresh(None, w, cx);
+                    let back = query.is_empty().then(|| browser.before_search.take());
+                    browser.refresh(back.flatten(), w, cx);
                     search.update(cx, |input, cx| {
                         if input.value() != query {
                             input.set_value(query, w, cx);
@@ -120,6 +134,9 @@ impl Browser {
             group: None,
             query: String::new(),
             order: Order::default(),
+            reversed: false,
+            before_search: None,
+            copied: None,
             rows: vec![],
             rows_scroll: UniformListScrollHandle::new(),
             entry: None,
@@ -189,6 +206,7 @@ impl Browser {
     ) {
         self.group = group.filter(|id| self.groups.iter().any(|g| &g.id == id));
         self.query.clear();
+        self.before_search = None;
         self.refresh(entry, w, cx);
         self.search
             .update(cx, |input, cx| input.set_value("", w, cx));
@@ -200,11 +218,12 @@ impl Browser {
         self.rows.clear();
         self.pictures.borrow_mut().clear();
         self.loading = true;
-        let (session, group, query, order) = (
+        let (session, group, query, order, reversed) = (
             self.session.clone(),
             self.group.clone(),
             self.query.clone(),
             self.order,
+            self.reversed,
         );
         self.listing = Some(cx.spawn_in(w, async move |desk, cx| {
             let searching = !query.trim().is_empty();
@@ -219,7 +238,7 @@ impl Browser {
                         Some(group) if !searching => session.list_entries(&group, 0, u32::MAX)?,
                         _ => session.search(&query)?,
                     };
-                    order.sort(&mut rows);
+                    order.sort(reversed, &mut rows);
                     Ok::<_, kivarion_core::Error>(rows)
                 })
                 .await;
@@ -258,6 +277,7 @@ impl Browser {
     /// The entry is in memory already, so this does not wait.
     pub fn show(&mut self, id: Option<String>) {
         self.revealed = None;
+        self.copied = None;
         self.detail = id.as_deref().and_then(|id| self.session.get_entry(id).ok());
         self.entry = id.filter(|_| self.detail.is_some());
     }
@@ -342,11 +362,19 @@ impl Desk {
         });
     }
 
-    pub fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
+    pub fn sort_by(&mut self, order: Order, reversed: bool, cx: &mut Context<Self>) {
+        _ = self
+            .settings
+            .change(|values| (values.order, values.reversed) = (order, reversed));
+        self.sort_as_chosen(cx);
+    }
+
+    pub fn sort_as_chosen(&mut self, cx: &mut Context<Self>) {
+        let values = self.settings.values();
+        let (order, reversed) = (values.order, values.reversed);
         if let Some(browser) = &mut self.browser {
-            browser.order = order;
-            _ = self.settings.change(|values| values.order = order);
-            order.sort(&mut browser.rows);
+            (browser.order, browser.reversed) = (order, reversed);
+            order.sort(reversed, &mut browser.rows);
             cx.notify();
         }
     }
@@ -459,6 +487,64 @@ impl Desk {
             },
         };
         self.copy(model::for_copy(card, name, value), secret, cx);
+        self.mark_copied(name, cx);
+    }
+
+    fn mark_copied(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        let shown = cx.spawn(async move |desk, cx| {
+            cx.background_executor().timer(MARK).await;
+            _ = desk.update(cx, |desk, cx| {
+                if let Some(browser) = &mut desk.browser {
+                    browser.copied = None;
+                    cx.notify();
+                }
+            });
+        });
+        browser.copied = Some((name.to_owned(), shown));
+        cx.notify();
+    }
+
+    /// From the menu or the keyboard, for the entry on screen.
+    pub fn copy_shown(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.free() && self.editor().is_none() {
+            self.copy_field(name, cx);
+        }
+    }
+
+    /// Text selected in the entry. While a secret is shown the selection may
+    /// be a part of it, so the copy is marked and cleared like one.
+    pub fn copy_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.browser.as_ref().is_some_and(|b| b.revealed.is_some());
+        let text = TextSelection::selected_text(w, cx).trim().to_owned();
+        if shown && !text.is_empty() {
+            self.copy(text, true, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn copy_button(&self, id: impl Into<ElementId>, name: &str, cx: &mut Context<Self>) -> Button {
+        let copied = self.browser.as_ref().and_then(|b| b.copied.as_ref());
+        let done = copied.is_some_and(|(copied, _)| copied == name);
+        let label = model::label(name);
+        let name = name.to_owned();
+        Button::new(id)
+            .icon(if done {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .tooltip(if done {
+                format!("{label} copied")
+            } else {
+                format!("Copy {label}")
+            })
+            .ghost()
+            .small()
+            .on_click(cx.listener(move |d, _, _, cx| d.copy_field(&name, cx)))
     }
 
     fn group_rows(
@@ -652,6 +738,8 @@ impl Desk {
                             }),
                     )
                     .on_click(cx.listener(move |d, event: &ClickEvent, w, cx| {
+                        // The space around the rows would clear the selection.
+                        cx.stop_propagation();
                         if let Some(b) = &d.browser {
                             b.focus.focus(w, cx);
                             // As in the list of the Swift client.
@@ -697,10 +785,24 @@ impl Desk {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            div()
-                                .text_xl()
-                                .font_semibold()
-                                .child(model::title(&detail.row).to_owned()),
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xl()
+                                        .font_semibold()
+                                        .debug_selector(|| "title".into())
+                                        .child(
+                                            Label::new(model::title(&detail.row).to_owned())
+                                                .id(format!("title-{}", detail.row.id))
+                                                .line_height(phi())
+                                                .selectable(true),
+                                        ),
+                                )
+                                .when(!detail.row.title.is_empty(), |row| {
+                                    row.child(self.copy_button("copy-title", "Title", cx))
+                                }),
                         )
                         .child(
                             h_flex()
@@ -790,7 +892,7 @@ impl Desk {
             let link = (field.name == "URL")
                 .then(|| field.value.as_deref().and_then(model::web))
                 .flatten();
-            let (show, copy) = (field.name.clone(), field.name.clone());
+            let show = field.name.clone();
             let note = field.value.as_deref().filter(|_| card);
             let note = note.and_then(|v| card::warning(&field.name, v, card::this_month()));
             let linked = link.is_some();
@@ -815,23 +917,34 @@ impl Desk {
                             .child(
                                 div()
                                     .when(secret, |value| value.font_family(mono.clone()))
-                                    .when(linked, |value| value.text_color(link_color))
                                     .map(|value| {
-                                        // The digits of a card need no colours.
-                                        if revealed.is_some() && !card {
-                                            value.child(look::password(text, cx))
-                                        } else if field.name == "Notes" && !secret {
-                                            // Any part can be selected and copied. The
-                                            // selection does not pass to another entry.
-                                            let id = format!("notes-{}", detail.row.id);
-                                            value.debug_selector(|| "notes".into()).child(
+                                        // Any part can be selected and copied, except of
+                                        // dots. The selection does not pass to another entry.
+                                        let id = format!("{}-{}", field.name, detail.row.id);
+                                        let value = value
+                                            .debug_selector(|| format!("value-{}", field.name));
+                                        if secret && revealed.is_none() {
+                                            value.child(text)
+                                        } else if secret && !card {
+                                            // The digits of a card need no colours.
+                                            let colors = look::password_colors(&text, cx);
+                                            value.child(
+                                                div().id(id).child(
+                                                    SelectableText::new("selection", text)
+                                                        .in_paint_order()
+                                                        .highlights(colors),
+                                                ),
+                                            )
+                                        } else {
+                                            value.child(
                                                 Label::new(text)
                                                     .id(id)
                                                     .line_height(phi())
+                                                    .when(linked, |text| {
+                                                        text.text_color(link_color)
+                                                    })
                                                     .selectable(true),
                                             )
-                                        } else {
-                                            value.child(text)
                                         }
                                     }),
                             )
@@ -864,14 +977,7 @@ impl Desk {
                                 .on_click(cx.listener(move |d, _, _, cx| d.reveal(&show, cx))),
                         )
                     })
-                    .child(
-                        Button::new(("copy", i))
-                            .icon(IconName::Copy)
-                            .tooltip(format!("Copy {label}"))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |d, _, _, cx| d.copy_field(&copy, cx))),
-                    ),
+                    .child(self.copy_button(("copy", i), &field.name, cx)),
             );
         }
         let [main, notes] = blocks;
@@ -951,7 +1057,7 @@ impl Desk {
         let subject = current.and_then(|id| Subject::listed(id, &browser.groups));
         let desk = cx.entity().downgrade();
         let sorting = cx.entity().downgrade();
-        let order = browser.order;
+        let (order, reversed) = (browser.order, browser.reversed);
         let entries = v_flex()
             .size_full()
             .bg(list_background)
@@ -981,20 +1087,31 @@ impl Desk {
                     .child(
                         Button::new("order")
                             .icon(look::symbol(Symbol::ArrowUpDown))
-                            .tooltip(format!("Sorted by {}", order.name()))
+                            .tooltip(format!(
+                                "Sorted by {}, {}",
+                                order.name(),
+                                order.directions()[usize::from(reversed)]
+                            ))
                             .ghost()
                             .xsmall()
                             .dropdown_menu(move |menu, _, _| {
-                                Order::ALL.into_iter().fold(menu, |menu, next| {
+                                let item = |name, on, (next, turned): (Order, bool)| {
                                     let desk = sorting.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(next.name())
-                                            .checked(next == order)
-                                            .on_click(move |_, _, cx| {
-                                                _ = desk.update(cx, |d, cx| d.sort_by(next, cx));
-                                            }),
+                                    PopupMenuItem::new(name).checked(on).on_click(
+                                        move |_, _, cx| {
+                                            _ = desk
+                                                .update(cx, |d, cx| d.sort_by(next, turned, cx));
+                                        },
                                     )
-                                })
+                                };
+                                let menu = Order::ALL.into_iter().fold(menu, |menu, next| {
+                                    let turned = reversed && order.keeps_direction(next);
+                                    menu.item(item(next.name(), next == order, (next, turned)))
+                                });
+                                let [usual, other] = order.directions();
+                                menu.separator()
+                                    .item(item(usual, !reversed, (order, false)))
+                                    .item(item(other, reversed, (order, true)))
                             }),
                     )
                     .when_some(subject, |row, subject| {
@@ -1022,15 +1139,28 @@ impl Desk {
                     })
                     .into_any_element()
             } else {
-                uniform_list(
-                    "entries",
-                    browser.rows.len(),
-                    cx.processor(Self::entry_rows),
-                )
-                .track_scroll(&browser.rows_scroll)
-                .flex_1()
-                .p_1()
-                .into_any_element()
+                v_flex()
+                    .id("around-entries")
+                    .debug_selector(|| "entries".into())
+                    .flex_1()
+                    .min_h_0()
+                    .on_click(cx.listener(|d, _, w, cx| {
+                        if let Some(browser) = &d.browser {
+                            browser.focus.focus(w, cx);
+                            d.open_entry(None, w, cx);
+                        }
+                    }))
+                    .child(
+                        uniform_list(
+                            "entries",
+                            browser.rows.len(),
+                            cx.processor(Self::entry_rows),
+                        )
+                        .track_scroll(&browser.rows_scroll)
+                        .flex_1()
+                        .p_1(),
+                    )
+                    .into_any_element()
             });
         let detail = match (&browser.editor, &browser.detail) {
             (Some(editor), _) => self.render_editor(editor, cx).into_any_element(),
@@ -1049,6 +1179,18 @@ impl Desk {
             .size_full()
             .relative()
             .children(self.render_problem(cx))
+            .children(model::read_only(&browser.info).map(|text| {
+                div()
+                    .id("read-only")
+                    .role(Role::Status)
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .text_sm()
+                    .text_color(muted)
+                    .child(text)
+            }))
             .children(
                 self.render_notice(cx)
                     .map(|notice| div().p_2().child(notice)),
@@ -1161,3 +1303,6 @@ impl Desk {
         )
     }
 }
+
+/// How long the button of a copied field says so.
+const MARK: Duration = Duration::from_millis(1500);

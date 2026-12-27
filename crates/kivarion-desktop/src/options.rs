@@ -299,6 +299,20 @@ impl Desk {
                 |v, on| v.counts = on,
                 cx,
             ))
+            .children(cfg!(target_os = "macos").then(|| {
+                let toggle = Self::toggle(
+                    "keep-running",
+                    "Keep the database open when the window is closed",
+                    values.keep_running,
+                    |v, on| v.keep_running = on,
+                    cx,
+                );
+                v_flex().child(header("Window")).child(toggle).child(note(
+                    "A click on the Dock icon brings the window back. Otherwise closing it \
+                         quits Kivarion.",
+                    cx,
+                ))
+            }))
             .child(header("Security"))
             .child(row(
                 "Lock after inactivity",
@@ -431,6 +445,11 @@ impl Desk {
                     .label("Open Source Licenses…")
                     .small()
                     .on_click(cx.listener(|d, _, w, cx| d.show_licenses(w, cx))),
+            ))
+            .child(note(
+                "Free software under the GNU General Public License, version 3, without any \
+                 warranty.",
+                cx,
             ));
         let done = h_flex().pt_2().child(div().flex_1()).child(
             Button::new("close-settings")

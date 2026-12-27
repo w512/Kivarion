@@ -79,6 +79,8 @@ pub struct Values {
     pub font_size: u32,
     pub counts: bool,
     pub order: Order,
+    /// Titles from Z, dates from the oldest.
+    pub reversed: bool,
     #[serde(with = "Generator")]
     pub generator: PasswordOptions,
     /// Zero turns it off.
@@ -94,6 +96,9 @@ pub struct Values {
     pub last_database: Option<PathBuf>,
     /// The height given to the notes by hand, in units of the text size.
     pub notes_height: Option<f32>,
+    /// On macOS the closed window is only hidden, as in Kivarion 1.8. The
+    /// other systems have no Dock to bring it back.
+    pub keep_running: bool,
     pub remember_groups: bool,
     pub remember_keys: bool,
     /// The columns of groups and entries, once resized.
@@ -114,6 +119,8 @@ impl Default for Values {
             font_size: 14,
             counts: true,
             order: Order::default(),
+            reversed: false,
+            keep_running: true,
             generator: PasswordOptions::default(),
             auto_lock_minutes: 0,
             lock_on_focus_loss: false,
