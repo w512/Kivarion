@@ -1,10 +1,8 @@
 # Kivarion
 
-A native password manager for macOS that works with KeePass databases (`.kdbx` files). There is no account and no cloud: a database is a file on your disk, and you decide where it is kept.
+A password manager that works with KeePass databases (`.kdbx` files). There is no account and no cloud: a database is a file on your disk, and you decide where it is kept.
 
-## Install
-
-Download the disk image from the [latest release](https://github.com/w512/Kivarion/releases/latest), open it and drag Kivarion to Applications. Kivarion 2 requires macOS 13 or later and runs on Apple Silicon and Intel. The last version for Windows and Linux is [1.8.1](https://github.com/w512/Kivarion/releases/tag/v1.8.1).
+**Kivarion 2 is in development.** It will run on macOS, Windows and Linux. The last released version for all three systems is [1.8.1](https://github.com/w512/Kivarion/releases/tag/v1.8.1). This branch contains the shared Rust core and a macOS client.
 
 ## Features
 

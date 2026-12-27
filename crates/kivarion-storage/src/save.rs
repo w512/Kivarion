@@ -8,6 +8,7 @@ use crate::{
     FileVersion, Probe, Stage, Target,
     backup::{RotationError, rotate_backups_with},
     lock::{LockError, SaveLock},
+    os::{exchange, is_file_at, sync_dir},
 };
 use std::{
     fs,
@@ -99,32 +100,6 @@ fn io_at(stage: Stage) -> impl Fn(io::Error) -> SaveError {
     }
 }
 
-fn sync_dir(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(dir) => fs::File::open(dir)?.sync_all(),
-        None => Ok(()),
-    }
-}
-
-/// Swaps two files of one volume in a single step.
-#[cfg(target_os = "macos")]
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
-    // SAFETY: both are NUL-terminated paths that outlive the call.
-    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn exchange(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// Puts `tmp` at `path`, which must hold `expected`, or nothing if `None`.
 /// The displaced file is deleted only once it proves to be `expected`;
 /// otherwise it goes back and the save is a conflict. A volume that cannot
@@ -165,11 +140,7 @@ fn replace(
     };
     // Whatever comes back must be our own file: anything else was written by
     // another program meanwhile and has to stay on disk.
-    let returned = exchange(tmp.path(), path).is_ok()
-        && match (tmp.as_file().metadata(), fs::symlink_metadata(tmp.path())) {
-            (Ok(ours), Ok(there)) => crate::same_inode(&ours, &there),
-            _ => false,
-        };
+    let returned = exchange(tmp.path(), path).is_ok() && is_file_at(tmp.as_file(), tmp.path());
     if returned {
         return Err(error);
     }
@@ -724,7 +695,6 @@ mod tests {
     }
 
     /// The moment between the last check and the replacement itself.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_displaced_foreign_version_is_put_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -742,11 +712,14 @@ mod tests {
         assert_eq!(read_bytes(&path), b"other");
 
         // Not a file any more, or gone.
-        fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink("elsewhere", &path).unwrap();
-        let result = replace(ours(), &path, Some(&known));
-        assert!(matches!(result, Err(SaveError::Conflict)));
-        assert_eq!(fs::read_link(&path).unwrap(), Path::new("elsewhere"));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("elsewhere", &path).unwrap();
+            let result = replace(ours(), &path, Some(&known));
+            assert!(matches!(result, Err(SaveError::Conflict)));
+            assert_eq!(fs::read_link(&path).unwrap(), Path::new("elsewhere"));
+        }
         fs::remove_file(&path).unwrap();
         let result = replace(ours(), &path, Some(&known));
         assert!(matches!(result, Err(SaveError::Conflict)));

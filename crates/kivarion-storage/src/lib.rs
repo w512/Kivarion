@@ -7,6 +7,7 @@
 //! through [`Target::backup`].
 mod backup;
 mod lock;
+mod os;
 pub mod preview;
 mod save;
 
@@ -91,12 +92,13 @@ impl Target {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        match fs::canonicalize(path) {
+        // On Windows without the \\?\ form, which people would see in messages.
+        match dunce::canonicalize(path) {
             Ok(real) => Ok(Self(real)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
                 let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-                Ok(Self(fs::canonicalize(dir)?.join(name)))
+                Ok(Self(dunce::canonicalize(dir)?.join(name)))
             }
             Err(e) => Err(e),
         }
@@ -121,24 +123,11 @@ impl Target {
     }
 }
 
-#[cfg(unix)]
-pub(crate) fn same_inode(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn same_inode(_: &fs::Metadata, _: &fs::Metadata) -> bool {
-    false
-}
-
 /// Whether both paths lead to one file, through links and different
 /// spellings. For files that do not exist yet, whether they would be one on
 /// a volume that ignores case.
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b))
-        && same_inode(&a, &b)
-    {
+    if os::same_existing(a, b) {
         return true;
     }
     match (Target::new(a), Target::new(b)) {
@@ -160,31 +149,6 @@ pub struct FileVersion {
     digest: [u8; 32],
 }
 
-fn identity(meta: &fs::Metadata) -> [i64; 7] {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        [
-            meta.dev() as i64,
-            meta.ino() as i64,
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.mode() as i64,
-        ]
-    }
-    #[cfg(not(unix))]
-    {
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos() as i64);
-        [modified, 0, 0, 0, 0, 0, 0]
-    }
-}
-
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -193,7 +157,7 @@ impl FileVersion {
     /// Version of the bytes just written through `file`, from its own handle.
     pub fn of(file: &fs::File, bytes: &[u8]) -> Self {
         Self {
-            identity: file.metadata().map_or([0; 7], |m| identity(&m)),
+            identity: file.metadata().map_or([0; 7], |m| os::identity(file, &m)),
             len: bytes.len() as u64,
             digest: digest(bytes),
         }
@@ -218,7 +182,7 @@ impl FileVersion {
         if !meta.is_file() || meta.len() != self.len {
             return Ok(false);
         }
-        if identity(&meta) == self.identity {
+        if self.identity != [0; 7] && os::path_identity(path, &meta) == self.identity {
             return Ok(true);
         }
         let (_, current) = read(path)?;
@@ -234,10 +198,11 @@ pub fn read(path: &Path) -> io::Result<(Vec<u8>, FileVersion)> {
     if !meta.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let identity = os::identity(&file, &meta);
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.read_to_end(&mut bytes)?;
     let version = FileVersion {
-        identity: identity(&meta),
+        identity,
         len: bytes.len() as u64,
         digest: digest(&bytes),
     };
@@ -296,7 +261,7 @@ mod tests {
     fn targets_are_absolute_and_resolved() {
         assert!(Target::new(Path::new("vault.kdbx")).is_err());
         let dir = tempfile::tempdir().unwrap();
-        let real = fs::canonicalize(dir.path()).unwrap();
+        let real = dunce::canonicalize(dir.path()).unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();
         let fresh = Target::new(&dir.path().join("sub/../new.kdbx")).unwrap();
         assert_eq!(fresh.path(), real.join("new.kdbx"));
@@ -309,7 +274,7 @@ mod tests {
     #[test]
     fn a_link_to_a_vault_targets_the_vault_itself() {
         let dir = tempfile::tempdir().unwrap();
-        let real = fs::canonicalize(dir.path()).unwrap().join("vault.kdbx");
+        let real = dunce::canonicalize(dir.path()).unwrap().join("vault.kdbx");
         fs::write(&real, b"vault").unwrap();
         let link = dir.path().join("shortcut.kdbx");
         std::os::unix::fs::symlink(&real, &link).unwrap();

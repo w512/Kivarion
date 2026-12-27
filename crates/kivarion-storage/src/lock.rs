@@ -1,7 +1,7 @@
 //! `<vault>.lock`, created with `create_new`, serializes writers across
 //! processes. The file format is the one the Tauri client writes, so the old
 //! and the new client never write the same vault at the same time.
-use crate::with_suffix;
+use crate::{os, with_suffix};
 use std::{
     fs,
     io::{self, Write},
@@ -48,37 +48,17 @@ fn sanitize_lock_value(value: &str) -> String {
         .collect()
 }
 
-fn hostname() -> Option<String> {
-    let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is valid for its whole length and is NUL-terminated below.
-    let result = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
-    if result != 0 {
-        return None;
-    }
-    let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
-    Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
-}
-
-/// The same identity the Tauri client records on macOS: the hostname.
+/// Which machine wrote a lock, as Kivarion 1.8 records it.
 fn machine_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
-        let id = sanitize_lock_value(&hostname().unwrap_or_default());
+        let id = sanitize_lock_value(&os::machine_name().unwrap_or_default());
         if id.is_empty() { "unknown".into() } else { id }
     })
 }
 
 pub(crate) fn process_is_running(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // Signal 0 only checks existence. Only ESRCH proves the process is gone.
-    // SAFETY: kill with signal 0 sends nothing.
-    let result = unsafe { libc::kill(pid, 0) };
-    result == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    pid == std::process::id() || os::process_is_running(pid)
 }
 
 /// A lock without `host=` predates the field and counts as local.

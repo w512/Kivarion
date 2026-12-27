@@ -5,6 +5,18 @@ edition = "2024"
 publish = false
 
 [dependencies]
-libc = "0.2"
+dunce = "1"
 sha2 = "0.11"
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

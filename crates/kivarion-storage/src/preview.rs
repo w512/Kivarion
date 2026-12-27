@@ -11,7 +11,6 @@
 use std::{
     fs, io,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -40,16 +39,35 @@ pub fn sanitize(name: &str) -> String {
     }
 }
 
+/// On Windows the temporary folder of the user is already private.
+fn private_dir() -> fs::DirBuilder {
+    #[allow(unused_mut)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+fn private_file() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
 fn private_root(root: &Path) -> io::Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(root)?;
+    private_dir().recursive(true).create(root)?;
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(io::Error::other("preview root is not a directory"));
     }
-    fs::set_permissions(root, fs::Permissions::from_mode(0o700))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Writes `data` as `name` into a new private directory under `root` and
@@ -59,18 +77,13 @@ pub fn write(root: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
     for _ in 0..100 {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = root.join(format!("preview-{}-{id}", std::process::id()));
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        match private_dir().create(&dir) {
             Ok(()) => {
                 let path = dir.join(sanitize(name));
-                let result = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(&path)
-                    .and_then(|mut file| {
-                        file.write_all(data)?;
-                        file.sync_all()
-                    });
+                let result = private_file().open(&path).and_then(|mut file| {
+                    file.write_all(data)?;
+                    file.sync_all()
+                });
                 return match result {
                     Ok(()) => Ok(path),
                     Err(error) => {
@@ -175,9 +188,12 @@ mod tests {
         let file = write(&root, "../card.txt", b"secret").unwrap();
         assert_eq!(file.file_name().unwrap(), "card.txt");
         assert_eq!(read_bytes(&file), b"secret");
-        assert_eq!(mode_of(&root), 0o700);
-        assert_eq!(mode_of(file.parent().unwrap()), 0o700);
-        assert_eq!(mode_of(&file), 0o600);
+        #[cfg(unix)]
+        {
+            assert_eq!(mode_of(&root), 0o700);
+            assert_eq!(mode_of(file.parent().unwrap()), 0o700);
+            assert_eq!(mode_of(&file), 0o600);
+        }
         let other = write(&root, "card.txt", b"other").unwrap();
         assert_ne!(file.parent(), other.parent());
 
@@ -190,6 +206,7 @@ mod tests {
         discard(&root, &file).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_root_is_refused() {
         let temp = tempfile::tempdir().unwrap();
@@ -215,6 +232,7 @@ mod tests {
             fs::write(dir.join("a.txt"), b"decrypted").unwrap();
         }
         fs::write(root.join("stray"), b"x").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(temp.path(), root.join("link")).unwrap();
         clear_with(&root, |pid| pid == 4242).unwrap();
         assert_eq!(read_bytes(&live.join("a.txt")), b"decrypted");
