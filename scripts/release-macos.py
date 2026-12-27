@@ -24,6 +24,7 @@ os.chdir(Path(__file__).resolve().parents[1])
 APP = Path("target/Kivarion.app")
 INFO = plistlib.loads(Path("macos/Resources/Info.plist").read_bytes())
 VERSION, BUILD = INFO["CFBundleShortVersionString"], INFO["CFBundleVersion"]
+CLIENT = re.search(r'^version = "(.+)"$', Path("crates/kivarion-desktop/Cargo.toml").read_text(), re.M)[1]
 IMAGE = f"Kivarion-{VERSION}-universal.dmg"
 FRAMEWORK = APP / "Contents/Frameworks/Sparkle.framework"
 
@@ -101,6 +102,8 @@ def main():
     for name in ["SIGN_IDENTITY", "PROVISION_PROFILE"] + ([] if args.local else ["NOTARY_PROFILE"]):
         if not os.environ.get(name):
             parser.error(f"Set {name}")
+    if CLIENT != VERSION:
+        parser.error(f"The client is {CLIENT}, Info.plist says {VERSION}")
     if args.local:
         state = Path("target/release-local")
         shutil.rmtree(state, ignore_errors=True)

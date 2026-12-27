@@ -260,6 +260,9 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             send(PlatformInput::Scroll(wheel(-100.)), cx);
             picture("settings end", cx).await;
             send(PlatformInput::Scroll(wheel(100.)), cx);
+            _ = desk.update_in(cx, |d, w, cx| d.show_licenses(w, cx));
+            picture("licenses", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.close_settings(w, cx));
             for accent in crate::look::Accent::ALL {
                 _ = desk.update_in(cx, |d, w, cx| d.set_option(w, cx, |v| v.accent = accent));
                 picture(accent.name(), cx).await;

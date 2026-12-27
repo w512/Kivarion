@@ -11,6 +11,7 @@ mod extra;
 mod generate;
 mod guard;
 mod legacy;
+mod licenses;
 mod look;
 mod memory;
 mod model;
@@ -22,6 +23,7 @@ mod settings;
 mod site;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod sparkle;
 mod start;
 mod system;
 mod touch;
@@ -45,6 +47,8 @@ actions!(
         SaveCopy,
         RestoreBackup,
         ChangeKey,
+        About,
+        ShowLicenses,
         OpenSettings,
         CheckUpdates,
         NewEntry,
@@ -78,6 +82,8 @@ fn bind(cx: &mut App) {
         .expect("Invalid shortcut");
     cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    #[cfg(target_os = "macos")]
+    cx.on_action(|_: &About, _| system::about());
 }
 
 fn menus(cx: &mut App) {
@@ -85,6 +91,9 @@ fn menus(cx: &mut App) {
     cx.set_menus([
         Menu::new(NAME).items(
             [
+                Some(MenuItem::action("About Kivarion", About)),
+                Some(MenuItem::action("Open Source Licenses…", ShowLicenses)),
+                Some(MenuItem::separator()),
                 Some(MenuItem::action("Settings…", OpenSettings)),
                 update::packaged().then(|| MenuItem::action("Check for Updates…", CheckUpdates)),
                 Some(MenuItem::separator()),
@@ -123,9 +132,16 @@ fn menus(cx: &mut App) {
 }
 
 fn main() {
+    // Asked by scripts/check-dmg-macos.py. They open no window.
     #[cfg(target_os = "macos")]
-    if std::env::args().nth(1).as_deref() == Some("--keychain-selftest") {
-        return println!("{}", touch::self_test());
+    match std::env::args().nth(1).as_deref() {
+        Some("--keychain-selftest") => return println!("{}", touch::self_test()),
+        Some("--keychain-probe") => return println!("{}", touch::storage()),
+        Some("--updater-probe") => {
+            let loads = sparkle::packaged() && sparkle::load();
+            return println!("updater: {}", if loads { "ok" } else { "FAIL" });
+        }
+        _ => {}
     }
     let file = std::env::args_os()
         .nth(1)

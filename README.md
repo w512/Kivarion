@@ -2,7 +2,7 @@
 
 A password manager that works with KeePass databases (`.kdbx` files). There is no account and no cloud: a database is a file on your disk, and you decide where it is kept.
 
-**Kivarion 2 is in development.** It will run on macOS, Windows and Linux. The last released version for all three systems is [1.8.1](https://github.com/w512/Kivarion/releases/tag/v1.8.1). This branch contains the shared Rust core and a macOS client.
+**Kivarion 2 is in development.** It will run on macOS, Windows and Linux. The last released version for all three systems is [1.8.1](https://github.com/w512/Kivarion/releases/tag/v1.8.1). Everything is written in Rust: the shared core and a client on [GPUI](https://www.gpui.rs) for all three systems.
 
 ## Features
 
@@ -16,15 +16,16 @@ Kivarion goes online only to check for updates and to download site icons. Both 
 
 ## Build on macOS
 
-Install Xcode and rustup with the stable toolchain. From the repository root run
+Install Xcode and rustup with the stable toolchain, Rust 1.100 or later. From the repository root run
 
 ```sh
+rustup update stable
 rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/build-app.sh
 open "target/Kivarion.app"
 ```
 
-The build generates Swift bindings and a universal XCFramework, compiles both architectures and signs the app locally. The app includes a pinned [Sparkle](https://sparkle-project.org) release, downloaded on the first build. Signed and notarized releases are described in [RELEASING.md](RELEASING.md).
+The build compiles both architectures into one app and signs it locally. The app includes a pinned [Sparkle](https://sparkle-project.org) release, downloaded on the first build. Signed and notarized releases are described in [RELEASING.md](RELEASING.md).
 
 To try your build, copy `fixtures/TestDatabase.kdbx` to a temporary directory. Open the copy with password `123`. It is a KDBX 4.0 file: the first change asks to convert it to 4.1 and keeps the old version as `.bak`. Changes in a writable database are saved automatically. Use ⌘L to lock the vault. Closing the window with ⌘W leaves the session open.
 

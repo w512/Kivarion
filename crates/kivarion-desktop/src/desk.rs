@@ -1,10 +1,11 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
 use crate::{
     ChangeKey, CheckUpdates, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup,
-    OpenFile, OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry,
+    OpenFile, OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry, ShowLicenses,
     ask::Prompt,
     browser::Browser,
     guard::Activity,
+    licenses::Licenses,
     look,
     model::{self, Opened},
     secure::SecureInput,
@@ -85,6 +86,7 @@ pub struct Desk {
     pub layout: usize,
     /// What came of the last command in the settings window.
     pub outcome: Option<SharedString>,
+    pub licenses: Option<Licenses>,
 }
 
 impl Desk {
@@ -163,6 +165,7 @@ impl Desk {
             updater: None,
             layout: 0,
             outcome: None,
+            licenses: None,
         };
         desk.start_updates(w, cx);
         Self::watch_idle(w, cx);
@@ -234,6 +237,7 @@ impl Desk {
         self.prompt = None;
         self.covered = false;
         self.options = false;
+        self.licenses = None;
         self.renew(w, cx);
         self.file = file;
         self.ticket += 1;
@@ -541,6 +545,7 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &RestoreBackup, w, cx| d.open_restore(w, cx)))
             .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))
             .on_action(cx.listener(|d, _: &OpenSettings, w, cx| d.open_settings(w, cx)))
+            .on_action(cx.listener(|d, _: &ShowLicenses, w, cx| d.show_licenses(w, cx)))
             .on_action(cx.listener(|d, _: &CheckUpdates, _, _| d.check_updates()))
             .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
             .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {

@@ -20,10 +20,15 @@ STORED = Path("macos/Resources/Licenses")
 # Published without a license file: the expression expected and the stored text.
 MISSING = {
     "blake2b_simd": ("MIT", "blake2b_simd.txt"),
-    "block-modes": ("MIT OR Apache-2.0", "Apache-2.0.txt"),
-    "uniffi": ("MPL-2.0", "MPL-2.0.txt"),
-    "uniffi_core": ("MPL-2.0", "MPL-2.0.txt"),
-    "uniffi_pipeline": ("MPL-2.0", "MPL-2.0.txt"),
+    "block2": ("MIT", "objc2.txt"),
+    "objc-sys": ("MIT", "objc2-0.5.txt"),
+    "objc2": ("MIT", "objc2.txt"),
+    "objc2-app-kit": ("MIT", "objc2-0.5.txt"),
+    "objc2-encode": ("MIT", "objc2.txt"),
+    "objc2-foundation": ("MIT", "objc2.txt"),
+    "rust-i18n-support": ("MIT", "rust-i18n.txt"),
+    "seahash": ("MIT", "seahash.txt"),
+    "taffy": ("MIT", "taffy.txt"),
 }
 # Parts of the Rust standard library for other systems.
 FOREIGN = re.compile(r"windows|wasi|wit-|hermit|moto|vex|r-efi|fortanix|dlmalloc|unwinding")
@@ -42,7 +47,7 @@ def toolchain(program):
 def linked(cargo):
     found = set()
     for target in TARGETS:
-        tree = output(cargo, "tree", "--locked", "-p", "kivarion-ffi", "--target", target,
+        tree = output(cargo, "tree", "--locked", "-p", "kivarion-desktop", "--target", target,
                       "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
         found |= {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     return {(name, version.removeprefix("v")) for name, version in found}
@@ -52,12 +57,17 @@ def texts(package):
     """One license is enough where the author offers a choice; notices always stay."""
     folder = Path(package["manifest_path"]).parent
     files = sorted(f for f in folder.iterdir() if f.is_file() and NOTICE.match(f.name))
+    if not files and "Apache-2.0" in re.split(r" OR |\s*/\s*", package["license"]):
+        files = [STORED / "Apache-2.0.txt"]
     if not files:
         expected, name = MISSING.get(package["name"], (None, None))
         if expected is None or package["license"] != expected:
             sys.exit(f"No license text for {package['name']} {package['version']} "
                      f"({package['license']}). Add it to {STORED} and scripts/licenses.py.")
         files = [STORED / name]
+    # The icons in this crate have a license of their own beside its Apache one.
+    if package["name"] == "gpui-kit-assets":
+        files.append(STORED / "Apache-2.0.txt")
     mit = [f for f in files if re.search(r"MIT", f.name)]
     if mit and "MIT" in package["license"]:
         files = mit + [f for f in files if re.match(r"(?i)notice|copyright|license-unicode", f.name)]

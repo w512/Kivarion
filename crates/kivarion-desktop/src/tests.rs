@@ -1,13 +1,13 @@
 //! The window without a screen, on copies of the public fixtures.
 use crate::{
-    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, bind,
+    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, ShowLicenses, bind,
     desk::Desk,
     edit::Text,
     extra::Panel,
     guard::Activity,
     settings::Settings,
+    sparkle::Install,
     touch::{Keeper, Refusal},
-    update::Install,
     view::View,
 };
 use gpui::{
@@ -1030,6 +1030,27 @@ fn settings_work_at_once_and_are_remembered(cx: &mut TestAppContext) {
     cx.dispatch_action(OpenSettings);
     cx.run_until_parked();
     assert!(bench.read(cx, |d| d.options && d.browser.is_none()));
+}
+
+#[gpui::test]
+fn licenses_are_a_page_of_the_settings(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(ShowLicenses);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.options && d.licenses.is_some()));
+    // The first Esc goes back, the second closes; neither leaves the database.
+    cx.simulate_keystrokes("down escape");
+    assert!(bench.read(cx, |d| d.options && d.licenses.is_none()));
+    cx.simulate_keystrokes("escape");
+    assert!(bench.read(cx, |d| !d.options && d.browser.is_some()));
+
+    cx.dispatch_action(ShowLicenses);
+    cx.run_until_parked();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.auto_lock("Locked.", w, cx));
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_none() && d.licenses.is_none()));
 }
 
 #[gpui::test]

@@ -56,7 +56,7 @@ pub fn keeper() -> Arc<dyn Keeper> {
 }
 
 #[cfg(target_os = "macos")]
-pub use keychain::self_test;
+pub use keychain::{self_test, storage};
 
 /// A build signed with a provisioning profile keeps passwords in the data
 /// protection keychain under `biometryCurrentSet`: the Secure Enclave asks for
@@ -423,6 +423,15 @@ mod keychain {
         }
     }
 
+    /// Where this build keeps passwords.
+    pub fn storage() -> &'static str {
+        if entitled() {
+            "Data protection keychain, unlocked by Touch ID"
+        } else {
+            "Login keychain, confirmed by Touch ID (development build)"
+        }
+    }
+
     /// For a signed build: writes, looks for and removes a throwaway item, and
     /// looks for items of Kivarion 1.8. Asks for no finger.
     pub fn self_test() -> String {
@@ -461,13 +470,30 @@ mod keychain {
                 ..Keychain::new()
             };
             let old = old.protected(None).with(kSecMatchLimit, kSecMatchLimitAll);
-            format!(
-                "add: {added}\nread without a finger: {locked} (expected {AUTH_FAILED})\n\
-                 keychain group: {}\nafter removal: {left} (expected {NOT_FOUND})\n\
-                 items of Kivarion 1.8: {} (expected {NOT_FOUND})",
-                group.map_or("?".into(), |group| group.to_string()),
-                attributes(old).find().0
-            )
+            let word = |status: i32, expected: i32, word: &str| {
+                if status == expected {
+                    word.into()
+                } else {
+                    format!("FAIL {status}")
+                }
+            };
+            [
+                format!("add: {}", word(added, 0, "ok")),
+                format!(
+                    "read without Touch ID: {}",
+                    word(locked, AUTH_FAILED, "refused")
+                ),
+                format!(
+                    "keychain group: {}",
+                    group.map_or("?".into(), |g| g.to_string())
+                ),
+                format!("remove: {}", word(left, NOT_FOUND, "ok")),
+                format!(
+                    "items of Kivarion 1.8: {}",
+                    word(attributes(old).find().0, NOT_FOUND, "none")
+                ),
+            ]
+            .join("\n")
         }
     }
 

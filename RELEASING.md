@@ -4,7 +4,7 @@ The app is built, signed and notarized on a Mac. GitHub Actions only creates a d
 
 ## Prepare a build
 
-1. Set `CFBundleShortVersionString` in [Info.plist](macos/Resources/Info.plist).
+1. Set `CFBundleShortVersionString` in [Info.plist](macos/Resources/Info.plist) and the same `version` in [Cargo.toml](crates/kivarion-desktop/Cargo.toml) of the client.
 2. Update [CHANGELOG.md](CHANGELOG.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md). The first line of the notes is `# Kivarion <version>`.
 3. Run the checks in [README.md](README.md).
 4. Run `python3 scripts/build-number.py next`. It raises `CFBundleVersion` when the code differs from the previous build. Sparkle compares this integer. Commit the new number before tagging.

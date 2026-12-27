@@ -16,8 +16,7 @@ os.chdir(Path(__file__).resolve().parents[1])
 INFO = Path("macos/Resources/Info.plist")
 RECORD = Path("target/build-sources")
 NUMBER = re.compile(rb"(<key>CFBundleVersion</key>\s*<string>)(\d+)(</string>)")
-SOURCES = ["Cargo.toml", "Cargo.lock", "LICENSE", "crates", "vendor", "tools/bindgen", "macos/Package.swift",
-           "macos/Sources", "macos/Resources", "scripts/build-native.sh", "scripts/build-app.sh",
+SOURCES = ["Cargo.toml", "Cargo.lock", "LICENSE", "crates", "vendor", "macos/Resources", "scripts/build-app.sh",
            "scripts/sign-app.sh", "scripts/sparkle-macos.sh", "scripts/licenses.py"]
 
 

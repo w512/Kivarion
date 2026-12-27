@@ -109,10 +109,9 @@ with tempfile.TemporaryDirectory(prefix="kivarion-update-") as directory, \
                 client.terminate()
         print("Kivarion starts Sparkle and checks the feed", flush=True)
 
-        program.unlink()
-        run("xcrun", "clang", "-fobjc-arc", "-framework", "AppKit", "-F", app / "Contents/Frameworks",
-            "-framework", "Sparkle", "-Wl,-rpath,@executable_path/../Frameworks",
-            BASE / "scripts/sparkle-probe.m", "-o", program)
+        run("cargo", "build", "--locked", "--release", "-p", "kivarion-desktop", "--example", "sparkle-probe",
+            "--target-dir", "target/desktop", cwd=BASE)
+        shutil.copy2(BASE / "target/desktop/release/examples/sparkle-probe", program)
         for installed, content, expected in [
                 (build - 1, feed, f"available:{build}"), (build, feed, "current"), (build + 1, feed, "current"),
                 (build - 1, feed.replace(b"<title>Kivarion", b"<title>Changed"), "error:")]:

@@ -107,6 +107,10 @@ impl Desk {
     }
 
     pub fn close_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.licenses.take().is_some() {
+            self.panel_focus.focus(w, cx);
+            return cx.notify();
+        }
         self.options = false;
         match (&self.browser, &self.fresh) {
             (Some(browser), _) => browser.focus.focus(w, cx),
@@ -419,17 +423,31 @@ impl Desk {
                 self.outcome
                     .clone()
                     .map(|text| div().id("outcome").role(Role::Status).text_sm().child(text)),
-            );
+            )
+            .child(header("About"))
+            .child(row(
+                concat!("Kivarion ", env!("CARGO_PKG_VERSION")),
+                Button::new("licenses")
+                    .label("Open Source Licenses…")
+                    .small()
+                    .on_click(cx.listener(|d, _, w, cx| d.show_licenses(w, cx))),
+            ));
         let done = h_flex().pt_2().child(div().flex_1()).child(
             Button::new("close-settings")
                 .label("Done")
                 .primary()
                 .on_click(cx.listener(|d, _, w, cx| d.close_settings(w, cx))),
         );
+        let (title, body) = match &self.licenses {
+            Some(shown) => ("Open Source Licenses", self.render_licenses(shown, cx)),
+            None => ("Settings", body.into_any_element()),
+        };
         Some(
-            self.sheet("Settings".into(), "", body, done, cx)
+            self.sheet(title.into(), "", body, done, cx)
                 .on_key_down(cx.listener(|d, event: &KeyDownEvent, w, cx| {
-                    if event.keystroke.key == "escape" {
+                    if d.license_key(&event.keystroke.key, w, cx) {
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "escape" {
                         d.close_settings(w, cx);
                         cx.stop_propagation();
                     }

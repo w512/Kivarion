@@ -75,6 +75,9 @@ pub fn clear_secret(ours: impl Fn(&str) -> bool) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use platform::about;
+
 /// Where a window is drawn anyway.
 #[cfg(not(target_os = "macos"))]
 mod plain {
@@ -179,6 +182,18 @@ mod platform {
         };
         // SAFETY: the view of a window that exists; it is kept from here on.
         unsafe { Retained::retain(handle.ns_view.as_ptr().cast()) }
+    }
+
+    /// The panel of the system, with the name and version from Info.plist.
+    /// Later, as it is a window and the app is in the middle of its work.
+    pub fn about() {
+        // SAFETY: the shared application exists; the action takes any sender.
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![&*app,
+                performSelectorOnMainThread: sel!(orderFrontStandardAboutPanel:),
+                withObject: ptr::null::<AnyObject>(), waitUntilDone: false];
+        }
     }
 
     pub fn redraw(view: &View) {
