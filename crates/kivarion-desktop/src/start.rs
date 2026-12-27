@@ -235,7 +235,7 @@ impl Desk {
         let busy = self.opening.is_some();
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let (side, card, border) = (theme.sidebar, theme.background, theme.border);
+        let (side, back, border) = (theme.sidebar, theme.background, theme.border);
         let hint = match (&self.fresh, &self.file) {
             (Some(_), _) => "Create a new database",
             (None, Some(_)) => "Unlock your database",
@@ -246,68 +246,88 @@ impl Desk {
             (None, Some(file)) => self.render_file(file, cx),
             (None, None) => vec![],
         };
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .bg(side)
+        let card = v_flex()
+            .w(rems(27.))
+            .p_8()
+            .gap_3()
+            .rounded_2xl()
+            .border_1()
+            .border_color(border)
+            .bg(back)
+            .shadow_lg()
             .child(
                 v_flex()
-                    .w(rems(27.))
-                    .p_8()
-                    .gap_3()
-                    .rounded_2xl()
-                    .border_1()
-                    .border_color(border)
-                    .bg(card)
-                    .shadow_lg()
-                    .child(
-                        v_flex()
-                            .items_center()
-                            .pb_3()
-                            .child(img(look::app_icon()).size(rems(5.5)))
-                            .child(div().text_2xl().font_semibold().child("Kivarion"))
-                            .child(div().text_color(muted).child(hint)),
-                    )
-                    .children(self.render_notice(cx))
-                    .children(rows)
-                    .when_some(self.error.clone(), |card, error| {
-                        card.child(div().text_sm().text_color(danger).child(error))
-                    })
-                    .when(self.fresh.is_none(), |card| {
-                        card.child(if busy {
-                            Button::new("cancel")
-                                .label("Cancel")
-                                .loading(true)
-                                .on_click(cx.listener(|d, _, w, cx| d.lock(w, cx)))
-                        } else if self.file.is_some() {
-                            Button::new("unlock")
-                                .label("Unlock")
-                                .primary()
-                                .on_click(cx.listener(|d, _, w, cx| d.unlock(w, cx)))
-                        } else {
-                            Button::new("open")
-                                .label("Open Database…")
-                                .primary()
-                                .on_click(cx.listener(|d, _, w, cx| d.choose(false, w, cx)))
-                        })
-                        .when(!busy, |card| {
-                            card.child(
+                    .items_center()
+                    .pb_3()
+                    .child(img(look::app_icon()).size(rems(5.5)))
+                    .child(div().text_2xl().font_semibold().child("Kivarion"))
+                    .child(div().text_color(muted).child(hint)),
+            )
+            .children(self.render_notice(cx))
+            .children(rows)
+            .when_some(self.error.clone(), |card, error| {
+                card.child(div().text_sm().text_color(danger).child(error))
+            })
+            .when(self.fresh.is_none(), |card| {
+                card.child(if busy {
+                    Button::new("cancel")
+                        .label("Cancel")
+                        .loading(true)
+                        .on_click(cx.listener(|d, _, w, cx| d.lock(w, cx)))
+                } else if self.file.is_some() {
+                    Button::new("unlock")
+                        .label("Unlock")
+                        .primary()
+                        .on_click(cx.listener(|d, _, w, cx| d.unlock(w, cx)))
+                } else {
+                    Button::new("open")
+                        .label("Open Database…")
+                        .primary()
+                        .on_click(cx.listener(|d, _, w, cx| d.choose(false, w, cx)))
+                })
+                .when(!busy, |card| {
+                    card.child(
+                        h_flex()
+                            .justify_center()
+                            .gap_2()
+                            .child(
                                 Button::new("new-database")
                                     .label("New Database…")
                                     .ghost()
-                                    .on_click(cx.listener(|d, _, w, cx| d.begin_database(w, cx))),
+                                    .on_click(cx.listener(|d, _, w, cx| {
+                                        d.begin_database(w, cx);
+                                    })),
                             )
-                        })
-                    })
-                    .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .text_center()
-                            .text_color(muted)
-                            .child("Preview version. Use it with a copy of your database."),
-                    ),
+                            .child(Button::new("settings").label("Settings…").ghost().on_click(
+                                cx.listener(|d, _, w, cx| {
+                                    d.open_settings(w, cx);
+                                }),
+                            )),
+                    )
+                })
+            })
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_center()
+                    .text_color(muted)
+                    .child("Preview version. Use it with a copy of your database."),
+            );
+        // Large text or a small window: the card scrolls from its top.
+        div()
+            .id("start")
+            .size_full()
+            .overflow_y_scroll()
+            .bg(side)
+            .child(
+                v_flex()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .py_4()
+                    .items_center()
+                    .justify_center()
+                    .child(card),
             )
     }
 }

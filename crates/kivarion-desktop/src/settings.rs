@@ -1,5 +1,10 @@
 //! What the client remembers between runs. Never a secret: paths, dates and
 //! choices only.
+use crate::{
+    look::{Accent, Appearance, Mode},
+    model::Order,
+};
+use kivarion_core::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -18,12 +23,84 @@ pub struct Notice {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PasswordOptions", rename_all = "camelCase")]
+struct Generator {
+    length: u32,
+    upper: bool,
+    lower: bool,
+    digits: bool,
+    symbols: bool,
+    exclude_similar: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Values {
+pub struct Values {
+    pub mode: Mode,
+    pub accent: Accent,
+    pub font_size: u32,
+    pub counts: bool,
+    pub order: Order,
+    #[serde(with = "Generator")]
+    pub generator: PasswordOptions,
     /// Zero turns it off.
-    auto_lock_minutes: u32,
+    pub auto_lock_minutes: u32,
+    pub lock_on_focus_loss: bool,
+    /// Zero keeps a copied secret until the lock, or for 30 seconds after a
+    /// lock on the way to another app.
+    pub clipboard_seconds: u32,
+    pub backup_depth: u32,
+    pub reopen: bool,
+    pub last_database: Option<PathBuf>,
     notices: Vec<Notice>,
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            accent: Accent::default(),
+            font_size: 14,
+            counts: true,
+            order: Order::default(),
+            generator: PasswordOptions::default(),
+            auto_lock_minutes: 0,
+            lock_on_focus_loss: false,
+            clipboard_seconds: 30,
+            backup_depth: 3,
+            reopen: true,
+            last_database: None,
+            notices: vec![],
+        }
+    }
+}
+
+/// The file can be edited by hand, so every number has its limits here.
+impl Values {
+    pub fn appearance(&self) -> Appearance {
+        Appearance {
+            mode: self.mode,
+            accent: self.accent,
+            size: self.text_size(),
+        }
+    }
+
+    pub fn text_size(&self) -> u32 {
+        self.font_size.clamp(10, 24)
+    }
+
+    pub fn auto_lock(&self) -> u32 {
+        self.auto_lock_minutes.min(24 * 60)
+    }
+
+    pub fn clipboard(&self) -> u32 {
+        self.clipboard_seconds.min(600)
+    }
+
+    pub fn backups(&self) -> u32 {
+        self.backup_depth.clamp(1, 20)
+    }
 }
 
 #[derive(Default)]
@@ -82,16 +159,21 @@ impl Settings {
         Some(self.folder.as_ref()?.join("settings.json"))
     }
 
-    /// A missing or damaged file leaves what is in memory.
+    /// A missing or damaged file leaves what is in memory. A damaged one is
+    /// kept aside, as it may hold notices about recovery copies.
     fn read(&mut self) {
-        let text = self.file().and_then(|file| std::fs::read(file).ok());
-        if let Some(values) = text.and_then(|text| serde_json::from_slice(&text).ok()) {
-            self.values = values;
+        let Some(file) = self.file() else { return };
+        let Ok(text) = std::fs::read(&file) else {
+            return;
+        };
+        match serde_json::from_slice(&text) {
+            Ok(values) => self.values = values,
+            Err(_) => _ = std::fs::rename(&file, file.with_extension("damaged.json")),
         }
     }
 
     /// Reads the file first: another window may have added a notice to it.
-    fn change(&mut self, change: impl FnOnce(&mut Values)) -> io::Result<()> {
+    pub fn change(&mut self, change: impl FnOnce(&mut Values)) -> io::Result<()> {
         self.read();
         change(&mut self.values);
         let Some((folder, file)) = self.folder.clone().zip(self.file()) else {
@@ -107,12 +189,8 @@ impl Settings {
         Some(self.folder.as_ref()?.join("Recovery"))
     }
 
-    pub fn auto_lock(&self) -> u32 {
-        self.values.auto_lock_minutes.min(24 * 60)
-    }
-
-    pub fn set_auto_lock(&mut self, minutes: u32) -> io::Result<()> {
-        self.change(|values| values.auto_lock_minutes = minutes)
+    pub fn values(&self) -> &Values {
+        &self.values
     }
 
     pub fn add_notice(&mut self, notice: Notice) -> io::Result<()> {
@@ -147,14 +225,25 @@ mod tests {
         let mut first = Settings::at(folder.clone());
         let mut second = Settings::at(folder.clone());
         first.add_notice(notice("a")).unwrap();
-        second.set_auto_lock(5).unwrap();
+        second.change(|v| v.auto_lock_minutes = 5).unwrap();
         let mut third = Settings::at(folder.clone());
         assert_eq!(third.notice(None), Some(notice("a")));
-        assert_eq!(third.auto_lock(), 5);
+        assert_eq!(third.values().auto_lock(), 5);
         third.drop_notice(&notice("a")).unwrap();
         assert_eq!(Settings::at(folder.clone()).notice(None), None);
 
         std::fs::write(folder.clone().unwrap().join("settings.json"), "{").unwrap();
-        assert_eq!(Settings::at(folder).auto_lock(), 0);
+        assert_eq!(Settings::at(folder).values().auto_lock(), 0);
+        let aside = dir.path().join("new/folder/settings.damaged.json");
+        assert_eq!(std::fs::read(aside).unwrap(), b"{");
+    }
+
+    #[test]
+    fn values_from_an_older_or_edited_file_stay_in_their_limits() {
+        let old = r#"{"autoLockMinutes": 99999, "fontSize": 400, "backupDepth": 0}"#;
+        let values: super::Values = serde_json::from_str(old).unwrap();
+        assert_eq!(values.auto_lock(), 1440);
+        assert_eq!((values.text_size(), values.backups()), (24, 1));
+        assert!(values.counts && values.reopen && values.clipboard() == 30);
     }
 }

@@ -25,8 +25,8 @@ pub struct Generator {
 }
 
 impl Generator {
-    fn new(cx: &mut Context<Desk>) -> Self {
-        let options = PasswordOptions::default();
+    fn new(mut options: PasswordOptions, cx: &mut Context<Desk>) -> Self {
+        options.length = options.length.clamp(4, 64);
         let length = cx.new(|_| {
             SliderState::new()
                 .min(4.)
@@ -90,7 +90,7 @@ pub fn typed_meter(id: &'static str, text: &str, cx: &App) -> Option<impl IntoEl
 impl Desk {
     pub fn toggle_generator(&mut self, cx: &mut Context<Self>) {
         let open = self.editor().is_some_and(|e| e.generator.is_none());
-        let generator = open.then(|| Generator::new(cx));
+        let generator = open.then(|| Generator::new(self.settings.values().generator, cx));
         if let Some(editor) = self.editor() {
             editor.generator = generator;
         }
@@ -121,13 +121,16 @@ impl Desk {
         if generator.candidate.is_empty() {
             return;
         }
-        let password = generator.candidate.to_string();
+        let (password, options) = (generator.candidate.to_string(), generator.options);
         editor.draft.set("Password", password.clone());
         if let Some(Text::Line(line)) = editor.input("Password") {
             line.update(cx, |line, cx| {
                 line.set_masked(true, w, cx);
                 line.set_value(password, w, cx);
             });
+        }
+        if options != self.settings.values().generator {
+            _ = self.settings.change(|values| values.generator = options);
         }
         cx.notify();
     }
@@ -181,10 +184,14 @@ impl Desk {
                             .min_w_0()
                             .font_family(mono)
                             .when(empty, |line| line.text_color(danger))
-                            .child(if empty {
-                                "Select at least one character set.".into()
-                            } else {
-                                shown
+                            .map(|line| {
+                                if empty {
+                                    line.child("Select at least one character set.")
+                                } else if generator.hidden {
+                                    line.child(shown)
+                                } else {
+                                    line.child(look::password(shown, cx))
+                                }
                             }),
                     )
                     .child(

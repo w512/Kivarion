@@ -11,6 +11,8 @@ mod generate;
 mod guard;
 mod look;
 mod model;
+mod options;
+mod quick;
 mod save;
 mod secure;
 mod settings;
@@ -18,6 +20,7 @@ mod settings;
 mod smoke;
 mod start;
 mod vault;
+mod view;
 
 use desk::Desk;
 use gpui::*;
@@ -35,6 +38,7 @@ actions!(
         SaveCopy,
         RestoreBackup,
         ChangeKey,
+        OpenSettings,
         NewEntry,
         NewCard,
         NewGroup,
@@ -48,7 +52,8 @@ actions!(
 
 fn bind(cx: &mut App) {
     // Cmd on macOS, Ctrl elsewhere.
-    let keys: [(&str, Box<dyn Action>); 8] = [
+    let keys: [(&str, Box<dyn Action>); 9] = [
+        ("secondary-,", Box::new(OpenSettings)),
         ("secondary-o", Box::new(OpenFile)),
         ("secondary-n", Box::new(NewEntry)),
         ("secondary-e", Box::new(EditEntry)),
@@ -70,7 +75,11 @@ fn bind(cx: &mut App) {
 fn menus(cx: &mut App) {
     use gpui_component::input;
     cx.set_menus([
-        Menu::new(NAME).items([MenuItem::action("Quit Kivarion", Quit)]),
+        Menu::new(NAME).items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Kivarion", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("New Entry", NewEntry),
             MenuItem::action("New Credit Card", NewCard),
@@ -110,6 +119,7 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             look::init(cx);
+            quick::clear_stale();
             bind(cx);
             menus(cx);
             let options = WindowOptions {

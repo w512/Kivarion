@@ -2,7 +2,7 @@
 //! how long that took. Never takes the focus.
 //!
 //!     KIVARION_SMOKE_PASSWORD=123 kivarion-desktop copy.kdbx
-use crate::desk::Desk;
+use crate::{desk::Desk, look::Mode};
 use gpui::*;
 use std::time::{Duration, Instant};
 
@@ -96,11 +96,9 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
         println!("smoke: {rows} rows after {:?}", begun.elapsed());
         if let Ok(title) = std::env::var("KIVARION_SMOKE_SHOW") {
             _ = desk.update_in(cx, |d, w, cx| {
-                if std::env::var_os("KIVARION_SMOKE_DARK").is_some() {
-                    gpui_component::Theme::change(gpui_component::ThemeMode::Dark, Some(w), cx);
-                } else {
-                    gpui_component::Theme::change(gpui_component::ThemeMode::Light, Some(w), cx);
-                }
+                let dark = std::env::var_os("KIVARION_SMOKE_DARK").is_some();
+                let mode = if dark { Mode::Dark } else { Mode::Light };
+                d.set_option(w, cx, |v| v.mode = mode);
                 if let Some(b) = &mut d.browser {
                     let row = b.rows.iter().find(|r| r.title == title);
                     let id = row.map(|r| r.id.clone());
@@ -114,6 +112,46 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 d.toggle_generator(cx);
             });
             picture("edited", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| d.settle(w, cx, |_, _, _| {}));
+            _ = desk.update_in(cx, |d, w, cx| {
+                let Some(browser) = &mut d.browser else {
+                    return;
+                };
+                let icon = include_bytes!("../assets/icon.png").to_vec();
+                let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+                    2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+                    3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]>>endobj\n\
+                    trailer<</Root 1 0 R>>\n%%EOF"
+                    .to_vec();
+                let id = browser.entry.clone().unwrap_or_default();
+                for (name, data) in [("photo.png", icon), ("page.pdf", pdf)] {
+                    _ = browser.session.add_attachment(&id, name, data);
+                }
+                browser.show(Some(id));
+                w.refresh();
+                cx.notify();
+            });
+            let files = desk.read_with(cx, |d, _| {
+                let detail = d.browser.as_ref().and_then(|b| b.detail.as_ref());
+                let files = detail.map_or(&[][..], |d| &d.attachments);
+                files.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+            });
+            for file in files {
+                _ = desk.update_in(cx, |d, w, cx| d.view_file(file.clone(), w, cx));
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let quick = desk.read_with(cx, |d, _| {
+                    let preview = d.browser.as_ref()?.preview.as_ref()?;
+                    Some((preview.visible(), preview.file.clone()))
+                });
+                if let Some((visible, path)) = quick {
+                    println!("smoke: quick look {visible}, file {}", path.exists());
+                    _ = desk.update(cx, |d, _| d.browser.as_mut().map(|b| b.preview = None));
+                    println!("smoke: file left {}", path.exists());
+                } else {
+                    picture(&format!("view {file}"), cx).await;
+                }
+                _ = desk.update_in(cx, |d, w, cx| d.close_panel(w, cx));
+            }
             _ = desk.update_in(cx, |d, w, cx| {
                 d.settle(w, cx, |_, _, _| {});
                 d.open_icons(w, cx);
@@ -135,6 +173,20 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
                 d.open_key(w, cx);
             });
             picture("key", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.close_panel(w, cx);
+                d.open_settings(w, cx);
+            });
+            picture("settings", cx).await;
+            for accent in crate::look::Accent::ALL {
+                _ = desk.update_in(cx, |d, w, cx| d.set_option(w, cx, |v| v.accent = accent));
+                picture(accent.name(), cx).await;
+            }
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.set_option(w, cx, |v| v.font_size = 20);
+                d.close_settings(w, cx);
+            });
+            picture("largest", cx).await;
             _ = desk.update_in(cx, |d, w, cx| {
                 d.close_panel(w, cx);
                 d.request_lock(w, cx);

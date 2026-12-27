@@ -665,7 +665,7 @@ impl Session {
 
     /// A copy of the attachment's bytes, taken under the session lock and
     /// used after it is released.
-    fn attachment_data(&self, id: &str, name: &str) -> Result<Zeroizing<Vec<u8>>> {
+    pub fn attachment_data(&self, id: &str, name: &str) -> Result<Zeroizing<Vec<u8>>> {
         self.read(|db| {
             let entry = db.entry(entry_id(db, id)?).ok_or(Error::NotFound)?;
             let attachment = entry.attachment_by_name(name).ok_or(Error::NotFound)?;

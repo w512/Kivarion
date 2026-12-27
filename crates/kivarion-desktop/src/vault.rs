@@ -106,12 +106,7 @@ fn labelled(label: &'static str, input: &Secret, busy: bool, cx: &App) -> impl I
         )
 }
 
-pub fn vault_menu(
-    menu: PopupMenu,
-    desk: &WeakEntity<Desk>,
-    minutes: u32,
-    editable: bool,
-) -> PopupMenu {
+pub fn vault_menu(menu: PopupMenu, desk: &WeakEntity<Desk>, editable: bool) -> PopupMenu {
     type Run = fn(&mut Desk, &mut Window, &mut Context<Desk>);
     let item = |label: &'static str, run: Run| {
         let desk = desk.clone();
@@ -125,26 +120,11 @@ pub fn vault_menu(
             .item(item("Restore Backup…", Desk::open_restore))
             .item(item("Change Master Key…", Desk::open_key));
     }
-    menu = menu.separator().label("Lock When Idle");
-    for (label, value) in [
-        ("Never", 0),
-        ("After 1 Minute", 1),
-        ("After 5 Minutes", 5),
-        ("After 15 Minutes", 15),
-        ("After 1 Hour", 60),
-    ] {
-        let desk = desk.clone();
-        menu = menu.item(
-            PopupMenuItem::new(label)
-                .checked(value == minutes)
-                .on_click(move |_, _, cx| {
-                    _ = desk.update(cx, |d, cx| d.set_auto_lock(value, cx));
-                }),
-        );
-    }
     menu.separator()
         .item(item("New Database…", Desk::begin_database))
         .item(item("Open Database…", |d, w, cx| d.choose(false, w, cx)))
+        .separator()
+        .item(item("Settings…", Desk::open_settings))
 }
 
 impl Desk {

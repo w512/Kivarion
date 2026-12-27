@@ -211,7 +211,8 @@ pub fn lines(groups: &[Group], collapsed: &HashSet<String>) -> Vec<Line> {
     lines
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Order {
     #[default]
     Title,

@@ -71,7 +71,8 @@ impl Desk {
             loop {
                 cx.background_executor().timer(LOOK).await;
                 let going = desk.update_in(cx, |desk, w, cx| {
-                    let after = Duration::from_secs(60 * u64::from(desk.settings.auto_lock()));
+                    let after =
+                        Duration::from_secs(60 * u64::from(desk.settings.values().auto_lock()));
                     if !after.is_zero() && desk.activity.idle() >= after {
                         desk.auto_lock(IDLE, w, cx);
                     }
@@ -84,16 +85,15 @@ impl Desk {
         .detach();
     }
 
-    pub fn set_auto_lock(&mut self, minutes: u32, cx: &mut Context<Self>) {
-        if self.settings.set_auto_lock(minutes).is_err() {
-            self.error = Some("The setting could not be saved for the next start.".into());
-        }
-        cx.notify();
-    }
-
     /// Everything on screen goes at once. The database leaves the window, so
     /// a late answer of any other operation finds nothing to change.
     pub fn auto_lock(&mut self, reason: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.forget_copied(cx);
+        self.lock_keeping_copied(reason, w, cx);
+    }
+
+    /// A password copied to be pasted elsewhere keeps its own time.
+    pub fn lock_keeping_copied(&mut self, reason: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.locking.is_some() {
             return;
         }
@@ -105,7 +105,6 @@ impl Desk {
             }
             return;
         };
-        self.forget_copied(cx);
         self.prompt = None;
         self.error = None;
         let drafted = browser.editor.take().is_some_and(|e| e.draft.changed());
@@ -174,10 +173,11 @@ impl Desk {
     }
 
     fn locked(&mut self, drafted: bool, w: &mut Window, cx: &mut Context<Self>) {
-        self.lock(w, cx);
+        let file = self.file.take();
+        self.select(file, w, cx);
         if drafted {
             self.error = Some(
-                "Locked after inactivity. Entry changes not saved by then were dropped.".into(),
+                "The database was locked. Entry changes not saved by then were dropped.".into(),
             );
         }
     }

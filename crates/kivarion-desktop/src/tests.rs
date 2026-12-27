@@ -1,7 +1,7 @@
 //! The window without a screen, on copies of the public fixtures.
 use crate::{
-    EditEntry, Lock, NewDatabase, NewEntry, SaveEntry, bind, desk::Desk, edit::Text,
-    guard::Activity, settings::Settings,
+    EditEntry, Lock, NewDatabase, NewEntry, OpenSettings, SaveEntry, bind, desk::Desk, edit::Text,
+    extra::Panel, guard::Activity, settings::Settings, view::View,
 };
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
@@ -297,9 +297,28 @@ fn an_entry_is_added_edited_and_written_before_locking(cx: &mut TestAppContext) 
         assert_eq!(b.detail.as_ref().unwrap().row.title, "Mail");
     });
 
-    // A new password is typed over the old one, which is never shown.
+    // The field holds the old password behind dots, and shows it on request.
     cx.dispatch_action(EditEntry);
     cx.run_until_parked();
+    bench.type_in("Password", "", cx);
+    bench.desk.update_in(cx, |d, w, cx| {
+        let editor = d.editor().unwrap();
+        assert!(!editor.draft.changed());
+        let Some(Text::Line(line)) = editor.input("Password") else {
+            panic!("a line")
+        };
+        assert_eq!(line.read(cx).value().as_ref(), "first");
+        assert!(line.read(cx).presentation().is_masked());
+        line.update(cx, |line, cx| line.set_masked(false, w, cx));
+        // Another app comes forward.
+        d.conceal(w, cx);
+        assert!(line.read(cx).presentation().is_masked());
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
     bench.type_in("Password", "second", cx);
     assert!(bench.read(cx, |d| d.secure.on()));
     cx.dispatch_action(SaveEntry);
@@ -886,7 +905,8 @@ fn an_idle_window_locks_and_keeps_what_it_could_not_write(cx: &mut TestAppContex
     };
     bench.desk.update(cx, |d, cx| {
         d.settings = Settings::at(Some(folder.clone()));
-        d.set_auto_lock(1, cx);
+        d.settings.change(|v| v.auto_lock_minutes = 1).unwrap();
+        cx.notify();
     });
     // Input counts, wherever it goes.
     bench.desk.update(cx, |d, _| {
@@ -932,4 +952,170 @@ fn an_idle_window_locks_and_keeps_what_it_could_not_write(cx: &mut TestAppContex
     );
     // It is there after a restart, too.
     assert!(Settings::at(Some(folder)).notice(Some(&file)).is_some());
+}
+
+#[gpui::test]
+fn settings_work_at_once_and_are_remembered(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let folder = bench.dir.path().join("settings");
+    bench
+        .desk
+        .update(cx, |d, _| d.settings = Settings::at(Some(folder.clone())));
+    let (light, size) = cx.update(|_, cx| {
+        let theme = gpui_component::Theme::global(cx);
+        (theme.primary, theme.font_size)
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    });
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.options && !d.free()));
+    bench.desk.update_in(cx, |d, w, cx| {
+        d.set_option(w, cx, |v| {
+            v.accent = crate::look::Accent::Green;
+            v.font_size = 18;
+            v.clipboard_seconds = 10;
+        });
+    });
+    cx.update(|_, cx| {
+        let theme = gpui_component::Theme::global(cx);
+        assert!(theme.primary != light && theme.font_size > size);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| !d.options && d.free()));
+
+    // The clipboard follows the new time.
+    bench
+        .desk
+        .update(cx, |d, cx| d.copy("secret".into(), true, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    let left = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_ne!(left.as_deref(), Some("secret"));
+
+    // The database is offered again, until that is turned off.
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.unlock("123", cx);
+    let kept = Settings::at(Some(folder.clone()));
+    assert_eq!(kept.values().last_database.as_ref(), Some(&file));
+    assert_eq!(kept.values().font_size, 18);
+
+    // They open before a database is unlocked, too.
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    cx.dispatch_action(OpenSettings);
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.options && d.browser.is_none()));
+}
+
+#[gpui::test]
+fn leaving_the_window_locks_unless_a_dialog_of_ours_is_open(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.desk.update(cx, |d, _| {
+        d.settings.change(|v| v.lock_on_focus_loss = true).unwrap();
+        d.dialog_opened();
+    });
+    bench.desk.update(cx, |d, cx| {
+        d.settings.change(|v| v.clipboard_seconds = 0).unwrap();
+        d.copy("secret".into(), true, cx);
+    });
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_some()));
+    // The person went elsewhere while the dialog was open.
+    bench.desk.update_in(cx, |d, w, cx| d.dialog_closed(w, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_none()));
+
+    // The copied password can still be pasted there, but not for long.
+    let text = |cx: &mut VisualTestContext| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+    assert_eq!(text(cx), "secret");
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert_eq!(text(cx), "");
+}
+
+#[gpui::test]
+fn attachments_are_viewed_without_leaving_files_behind(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.add("First", "pw", cx);
+    let session = bench.session(cx);
+    let id = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    let icon = include_bytes!("../assets/icon.png");
+    for (name, data) in [
+        ("note.txt", &b"line one\nline two"[..]),
+        ("icon.png", &icon[..]),
+        ("scan.pdf", b"%PDF-1.7\n"),
+        ("broken.png", b"\x89PNG broken \xff"),
+    ] {
+        session.add_attachment(&id, name, data.to_vec()).unwrap();
+    }
+    let view = |name: &str, cx: &mut VisualTestContext| {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.view_file(name.into(), w, cx));
+        cx.run_until_parked();
+    };
+    let preview = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let preview = d.browser.as_ref()?.preview.as_ref()?;
+            Some(preview.file.clone())
+        })
+    };
+
+    view("note.txt", cx);
+    bench.desk.update_in(cx, |d, _, cx| {
+        let Some(Panel::File {
+            view: View::Text(text),
+            ..
+        }) = &d.browser.as_ref().unwrap().panel
+        else {
+            panic!("text")
+        };
+        assert_eq!(text.read(cx).value().as_ref(), "line one\nline two");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.free()));
+    view("icon.png", cx);
+    assert!(bench.read(cx, |d| matches!(
+        d.browser.as_ref().unwrap().panel,
+        Some(Panel::File {
+            view: View::Picture(_),
+            ..
+        })
+    )));
+    assert!(preview(cx).is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // The next preview takes the place of the last, and its file.
+    view("scan.pdf", cx);
+    let first = preview(cx).unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"%PDF-1.7\n");
+    view("broken.png", cx);
+    let second = preview(cx).unwrap();
+    assert!(!first.exists() && second.exists());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(bench.read(cx, |d| d.dialogs), 1);
+
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    assert!(session.closed() && !second.exists());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(bench.read(cx, |d| d.dialogs), 0);
 }

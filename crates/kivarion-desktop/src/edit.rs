@@ -11,7 +11,6 @@ use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -188,7 +187,7 @@ impl Desk {
     /// No question or panel is open and nothing is being saved or copied.
     pub fn free(&self) -> bool {
         let open = self.browser.as_ref().is_some_and(|b| b.panel.is_none());
-        open && self.prompt.is_none() && !self.covered
+        open && self.prompt.is_none() && !self.covered && !self.options
     }
 
     fn typed(&mut self, id: usize, value: String, _: &mut Window, cx: &mut Context<Self>) {
@@ -213,6 +212,10 @@ impl Desk {
             return;
         };
         let (name, text) = (slot.name.clone(), slot.text.clone());
+        // Passing through a field must not change it.
+        if editor.draft.is_untouched(&name) {
+            return;
+        }
         let Some(value) = editor.draft.value(&name).map(str::to_owned) else {
             return;
         };
@@ -307,7 +310,8 @@ impl Desk {
                 && let Some(detail) = &browser.detail
                 && !browser.deleted(&detail.row.group_id)
             {
-                let draft = Draft::edit(detail);
+                let (session, id) = (&browser.session, &detail.row.id);
+                let draft = Draft::edit(detail, |name| session.reveal(id, name).ok());
                 browser.revealed = None;
                 desk.begin(draft, w, cx);
             }
@@ -634,9 +638,7 @@ impl Desk {
         let (draft, name) = (&editor.draft, slot.name.clone());
         let label = model::label(&name).to_owned();
         let custom = draft.custom_names().contains(&name);
-        let masked = draft.is_masked(&name);
         let value = draft.value(&name);
-        let cleared = masked && value == Some("");
         let note = value.filter(|_| draft.is_card()).and_then(|value| {
             let error = card::error(&name, value).map(|text| (text, danger));
             error.or_else(|| {
@@ -709,7 +711,6 @@ impl Desk {
             .child(match &slot.text {
                 Text::Line(line) => Input::new(line)
                     .aria_label(label)
-                    .disabled(cleared)
                     .when(slot.secret, Input::mask_toggle)
                     .into_any_element(),
                 Text::Area(area) => Textarea::new(area)
@@ -722,24 +723,6 @@ impl Desk {
                 field
                     .children(value.and_then(|text| typed_meter("typed", text, cx)))
                     .children(generator.map(|g| self.render_generator(g, cx)))
-            })
-            .when(masked, |field| {
-                let line = slot.text.clone();
-                field.child(
-                    Checkbox::new(("clear", slot.id))
-                        .label("Clear value")
-                        .checked(cleared)
-                        .on_change(cx.listener(move |d, on: &bool, w, cx| {
-                            if let Text::Line(line) = &line {
-                                line.update(cx, |line, cx| line.set_value("", w, cx));
-                            }
-                            d.change_field(
-                                w,
-                                cx,
-                                |f| if *on { f.clear(&name) } else { f.keep(&name) },
-                            );
-                        })),
-                )
             })
             .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
             .into_any_element()

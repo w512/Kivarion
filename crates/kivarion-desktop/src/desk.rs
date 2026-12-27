@@ -1,10 +1,11 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
 use crate::{
-    ChangeKey, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile, Quit,
-    RestoreBackup, SaveCopy, SaveEntry,
+    ChangeKey, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile,
+    OpenSettings, Quit, RestoreBackup, SaveCopy, SaveEntry,
     ask::Prompt,
     browser::Browser,
     guard::Activity,
+    look,
     model::{self, Opened},
     secure::SecureInput,
     settings::{Notice, Settings},
@@ -12,7 +13,7 @@ use crate::{
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
-    ActiveTheme as _, StyledExt as _, Theme, TitleBar,
+    ActiveTheme as _, StyledExt as _, TitleBar,
     input::{InputEvent, InputState},
     v_flex,
 };
@@ -26,7 +27,6 @@ use std::{
 
 /// Room for the search field in the title bar.
 pub const BAR: Pixels = px(46.);
-const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
 pub struct Desk {
     pub focus: FocusHandle,
@@ -50,6 +50,10 @@ pub struct Desk {
     pub locking: Option<Arc<Session>>,
     pub activity: Activity,
     pub settings: Settings,
+    /// The settings window is open.
+    pub options: bool,
+    /// System dialogs of ours that hold the focus.
+    pub dialogs: usize,
     pub notice: Option<Notice>,
     /// Key files used with the open database: never written over.
     pub keys: Vec<PathBuf>,
@@ -63,8 +67,8 @@ pub struct Desk {
 impl Desk {
     pub fn new(file: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let (password, typing) = Self::field(w, cx);
-        cx.observe_window_appearance(w, |_, w, cx| {
-            Theme::sync_system_appearance(Some(w), cx);
+        cx.observe_window_appearance(w, |desk, w, cx| {
+            look::follow(desk.settings.values().mode, w, cx);
         })
         .detach();
         // What is shown on request is hidden once another app comes forward.
@@ -75,6 +79,9 @@ impl Desk {
             }
             if let Some(generator) = desk.editor().and_then(|e| e.generator.as_mut()) {
                 generator.hidden = away;
+            }
+            if away {
+                desk.focus_lost(w, cx);
             }
             cx.notify();
         })
@@ -92,7 +99,10 @@ impl Desk {
             desk.update(cx, |desk, cx| desk.request_quit(w, cx))
                 .is_err()
         });
-        Theme::sync_system_appearance(Some(w), cx);
+        let settings = Settings::load();
+        look::apply(&settings.values().appearance(), w, cx);
+        let last = settings.values().last_database.clone();
+        let file = file.or(last.filter(|path| path.is_file()));
         let mut desk = Self {
             focus: cx.focus_handle(),
             file: None,
@@ -109,7 +119,9 @@ impl Desk {
             covered: false,
             locking: None,
             activity: Activity::now(),
-            settings: Settings::load(),
+            settings,
+            options: false,
+            dialogs: 0,
             notice: None,
             keys: vec![],
             secure: SecureInput::default(),
@@ -183,6 +195,7 @@ impl Desk {
         self.fresh = None;
         self.prompt = None;
         self.covered = false;
+        self.options = false;
         self.renew(w, cx);
         self.file = file;
         self.key = None;
@@ -222,7 +235,14 @@ impl Desk {
     ) {
         match session.save_status() {
             Ok(status) => {
+                session.set_backup_depth(self.settings.values().backups());
                 let mut browser = Browser::new(session, opened, status, w, cx);
+                browser.order = self.settings.values().order;
+                let last = self.file.clone().filter(|_| self.settings.values().reopen);
+                if last.is_some() && last != self.settings.values().last_database {
+                    // Only a convenience at the next start.
+                    _ = self.settings.change(|values| values.last_database = last);
+                }
                 browser.focus.focus(w, cx);
                 browser.refresh(None, w, cx);
                 self.browser = Some(browser);
@@ -235,9 +255,10 @@ impl Desk {
     }
 
     pub fn choose(&mut self, key: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.opening.is_some() || self.prompt.is_some() || self.covered {
+        if self.opening.is_some() || self.prompt.is_some() || self.covered || self.options {
             return;
         }
+        self.dialog_opened();
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -247,6 +268,7 @@ impl Desk {
         cx.spawn_in(w, async move |desk, cx| {
             let chosen = answer.await;
             _ = desk.update_in(cx, |desk, w, cx| {
+                desk.dialog_closed(w, cx);
                 let path = match chosen {
                     Ok(Ok(Some(paths))) => paths.into_iter().next(),
                     Ok(Ok(None)) | Err(_) => None,
@@ -335,14 +357,28 @@ impl Desk {
 
     pub fn copy(&mut self, text: String, secret: bool, cx: &mut Context<Self>) {
         self.copied = secret.then(|| self.hasher.hash_one(&text));
-        self.clearing = secret.then(|| {
-            cx.spawn(async move |desk, cx| {
-                cx.background_executor().timer(CLEAR_AFTER).await;
-                _ = desk.update(cx, |desk, cx| desk.forget_copied(cx));
-            })
-        });
+        self.clearing = None;
+        let after = self.settings.values().clipboard();
+        if secret && after > 0 {
+            self.clear_after(after, cx);
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.notify();
+    }
+
+    fn clear_after(&mut self, seconds: u32, cx: &mut Context<Self>) {
+        self.clearing = Some(cx.spawn(async move |desk, cx| {
+            let after = Duration::from_secs(seconds.into());
+            cx.background_executor().timer(after).await;
+            _ = desk.update(cx, |desk, cx| desk.forget_copied(cx));
+        }));
+    }
+
+    /// The lock would have cleared the clipboard; a timer does it instead.
+    pub fn clear_later(&mut self, cx: &mut Context<Self>) {
+        if self.copied.is_some() && self.clearing.is_none() {
+            self.clear_after(30, cx);
+        }
     }
 
     /// Clears the clipboard only if it still holds the secret put there.
@@ -417,6 +453,7 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &EditEntry, w, cx| d.edit_entry(w, cx)))
             .on_action(cx.listener(|d, _: &RestoreBackup, w, cx| d.open_restore(w, cx)))
             .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))
+            .on_action(cx.listener(|d, _: &OpenSettings, w, cx| d.open_settings(w, cx)))
             .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
             .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {
                 if d.free() {
@@ -446,6 +483,7 @@ impl Render for Desk {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.listen(cx))
             .children(self.render_panel(cx))
+            .children(self.render_settings(cx))
             .children(self.render_prompt(cx))
     }
 }

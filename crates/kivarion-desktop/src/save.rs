@@ -193,10 +193,12 @@ impl Desk {
                 || model::file_name(&desk.new_name),
                 |stem| format!("{} copy.kdbx", stem.to_string_lossy()),
             );
+            desk.dialog_opened();
             let answer = cx.prompt_for_new_path(&folder, Some(&name));
             cx.spawn_in(w, async move |desk, cx| {
                 let chosen = answer.await;
                 _ = desk.update_in(cx, |desk, w, cx| {
+                    desk.dialog_closed(w, cx);
                     let same = |b: &Browser| Arc::ptr_eq(&b.session, &session);
                     if !desk.browser.as_ref().is_some_and(same) {
                         return;

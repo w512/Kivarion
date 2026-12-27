@@ -6,6 +6,7 @@ use crate::{
     extra::Panel,
     look,
     model::{self, Line, Opened, Order},
+    quick::Preview,
     vault::vault_menu,
 };
 use gpui::{prelude::FluentBuilder as _, *};
@@ -45,13 +46,14 @@ pub struct Browser {
     /// `None` shows all entries.
     pub group: Option<String>,
     query: String,
-    order: Order,
+    pub order: Order,
     pub rows: Vec<Row>,
     rows_scroll: UniformListScrollHandle,
     pub entry: Option<String>,
     pub detail: Option<Detail>,
     pub editor: Option<Editor>,
     pub panel: Option<Panel>,
+    pub preview: Option<Preview>,
     /// The one secret shown as text.
     pub revealed: Option<(String, String)>,
     /// Icons kept in the file, once drawn. `None` for a missing or unknown one.
@@ -119,6 +121,7 @@ impl Browser {
             detail: None,
             editor: None,
             panel: None,
+            preview: None,
             revealed: None,
             pictures: RefCell::default(),
             listing: None,
@@ -297,6 +300,7 @@ impl Desk {
     fn sort_by(&mut self, order: Order, cx: &mut Context<Self>) {
         if let Some(browser) = &mut self.browser {
             browser.order = order;
+            _ = self.settings.change(|values| values.order = order);
             order.sort(&mut browser.rows);
             cx.notify();
         }
@@ -408,6 +412,7 @@ impl Desk {
         let Some(browser) = &self.browser else {
             return vec![];
         };
+        let counts = self.settings.values().counts;
         let theme = cx.theme();
         let (active, chosen) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
         let hover = active.opacity(0.45);
@@ -420,6 +425,7 @@ impl Desk {
                 let id = group.map(|g| g.id.clone());
                 let (name, count) =
                     group.map_or(("All Entries", None), |g| (g.name.as_str(), Some(g.count)));
+                let count = count.filter(|_| counts);
                 let name = SharedString::from(name.to_owned());
                 let toggle = id.clone();
                 h_flex()
@@ -710,7 +716,14 @@ impl Desk {
                                 div()
                                     .when(secret, |value| value.font_family(mono.clone()))
                                     .when(linked, |value| value.text_color(link_color))
-                                    .child(text),
+                                    .map(|value| {
+                                        // The digits of a card need no colours.
+                                        if revealed.is_some() && !card {
+                                            value.child(look::password(text, cx))
+                                        } else {
+                                            value.child(text)
+                                        }
+                                    }),
                             )
                             .children(note.map(|n| div().text_xs().text_color(warning).child(n))),
                     )
@@ -958,7 +971,7 @@ impl Desk {
         let browser = self.browser.as_ref()?;
         let editable = browser.info.editable || browser.info.can_convert;
         let adding = cx.entity().downgrade();
-        let (whole, idle) = (adding.clone(), self.settings.auto_lock());
+        let whole = adding.clone();
         let can_add = editable && browser.parent().is_some_and(|id| !browser.deleted(&id));
         Some(
             h_flex()
@@ -1023,7 +1036,7 @@ impl Desk {
                         .tooltip("Database")
                         .ghost()
                         .small()
-                        .dropdown_menu(move |menu, _, _| vault_menu(menu, &whole, idle, editable)),
+                        .dropdown_menu(move |menu, _, _| vault_menu(menu, &whole, editable)),
                 ),
         )
     }

@@ -3652,6 +3652,8 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "kivarion-core",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "tempfile",

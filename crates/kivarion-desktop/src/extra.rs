@@ -5,6 +5,7 @@ use crate::{
     look::{self, NAMES},
     model,
     vault::{KeyForm, RestoreForm},
+    view::View,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -39,6 +40,10 @@ pub enum Panel {
     Icons,
     Restore(RestoreForm),
     Key(KeyForm),
+    File {
+        name: String,
+        view: View,
+    },
 }
 
 pub fn date(ms: Option<i64>) -> String {
@@ -97,6 +102,7 @@ impl Desk {
         let Some(session) = self.browser.as_ref().map(|b| b.session.clone()) else {
             return;
         };
+        self.dialog_opened();
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -105,15 +111,18 @@ impl Desk {
         });
         cx.spawn_in(w, async move |desk, cx| {
             let chosen = answer.await;
-            _ = desk.update_in(cx, |desk, w, cx| match chosen {
-                _ if !desk.same(&session) => {}
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        then(desk, path, w, cx);
+            _ = desk.update_in(cx, |desk, w, cx| {
+                desk.dialog_closed(w, cx);
+                match chosen {
+                    _ if !desk.same(&session) => {}
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            then(desk, path, w, cx);
+                        }
                     }
+                    Ok(Err(_)) => desk.tell("The system file dialog is not available.", cx),
+                    _ => {}
                 }
-                Ok(Err(_)) => desk.tell("The system file dialog is not available.", cx),
-                _ => {}
             });
         })
         .detach();
@@ -299,7 +308,7 @@ impl Desk {
         });
     }
 
-    fn choose_export(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose_export(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) {
         let Some(browser) = self.browser.as_ref().filter(|_| self.free()) else {
             return;
         };
@@ -310,14 +319,18 @@ impl Desk {
         // Not the folder of the database: that one is often synchronised.
         let home = std::env::home_dir().unwrap_or_else(|| ".".into());
         let folder = Some(home.join("Downloads")).filter(|f| f.is_dir());
+        self.dialog_opened();
         let answer = cx.prompt_for_new_path(&folder.unwrap_or(home), Some(&name));
         cx.spawn_in(w, async move |desk, cx| {
             let chosen = answer.await;
-            _ = desk.update_in(cx, |desk, w, cx| match chosen {
-                _ if !desk.same(&session) => {}
-                Ok(Ok(Some(path))) => desk.export(id, name, path, w, cx),
-                Ok(Err(_)) => desk.tell("The system file dialog is not available.", cx),
-                _ => {}
+            _ = desk.update_in(cx, |desk, w, cx| {
+                desk.dialog_closed(w, cx);
+                match chosen {
+                    _ if !desk.same(&session) => {}
+                    Ok(Ok(Some(path))) => desk.export(id, name, path, w, cx),
+                    Ok(Err(_)) => desk.tell("The system file dialog is not available.", cx),
+                    _ => {}
+                }
             });
         })
         .detach();
@@ -496,7 +509,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, border, link) = (theme.muted_foreground, theme.border, theme.link);
         let desk = cx.entity().downgrade();
         v_flex()
             .rounded_xl()
@@ -530,13 +543,34 @@ impl Desk {
                     .py_1p5()
                     .border_t_1()
                     .border_color(border)
-                    .child(look::symbol(Symbol::Paperclip).small().text_color(muted))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(model::bytes(file.size)),
+                        h_flex()
+                            .id(("view", i))
+                            .role(Role::Button)
+                            .aria_label(format!("View {name}"))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .cursor_pointer()
+                            .child(look::symbol(Symbol::Paperclip).small().text_color(muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .hover(move |name| name.text_color(link))
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(model::bytes(file.size)),
+                            )
+                            .on_click({
+                                let name = name.clone();
+                                cx.listener(move |d, _, w, cx| d.view_file(name.clone(), w, cx))
+                            }),
                     )
                     .child(
                         Button::new(("file", i))
@@ -553,8 +587,9 @@ impl Desk {
                                         _ = desk.update(cx, |d, cx| run(d, name, w, cx));
                                     })
                                 };
-                                let menu =
-                                    menu.item(item("Export Unencrypted…", Desk::choose_export));
+                                let menu = menu
+                                    .item(item("View", Desk::view_file))
+                                    .item(item("Export Unencrypted…", Desk::choose_export));
                                 if !editable {
                                     return menu;
                                 }
@@ -759,20 +794,27 @@ impl Desk {
                 self.render_key(form, cx),
                 Some(Self::key_button(form, cx)),
             ),
+            Panel::File { name, view } => (
+                name.clone(),
+                "",
+                self.render_view(view, cx),
+                Some(Self::export_button(name, cx)),
+            ),
         };
-        let reading = matches!(panel, Panel::History { .. });
-        let theme = cx.theme();
+        let reading = matches!(panel, Panel::History { .. } | Panel::File { .. });
+        let footer = h_flex()
+            .pt_2()
+            .gap_2()
+            .children(action)
+            .child(div().flex_1())
+            .child(
+                Button::new("close-panel")
+                    .label(if reading { "Done" } else { "Cancel" })
+                    .when(reading, |button| button.primary())
+                    .on_click(cx.listener(|d, _, w, cx| d.close_panel(w, cx))),
+            );
         Some(
-            div()
-                .id("panel")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.overlay)
-                .track_focus(&self.panel_focus)
+            self.sheet(title, hint, body, footer, cx)
                 .on_key_down(cx.listener(|d, event: &KeyDownEvent, w, cx| {
                     let panel = d.browser.as_ref().and_then(|b| b.panel.as_ref());
                     let at = match panel {
@@ -794,45 +836,57 @@ impl Desk {
                         _ => return,
                     }
                     cx.stop_propagation();
-                }))
-                .child(
-                    v_flex()
-                        .id("sheet")
-                        .role(Role::Dialog)
-                        .aria_label(title.clone())
-                        .w(rems(52.))
-                        .h(rems(33.))
-                        .max_w(relative(0.94))
-                        .max_h(relative(0.94))
-                        .p_6()
-                        .gap_3()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .shadow_lg()
-                        .child(div().text_lg().font_semibold().truncate().child(title))
-                        .child(
+                })),
+        )
+    }
+
+    /// The frame of a window over the main one.
+    pub fn sheet(
+        &self,
+        title: String,
+        hint: &'static str,
+        body: impl IntoElement,
+        footer: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        div()
+            .id("panel")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.overlay)
+            .track_focus(&self.panel_focus)
+            .child(
+                v_flex()
+                    .id("sheet")
+                    .role(Role::Dialog)
+                    .aria_label(title.clone())
+                    .w(rems(52.))
+                    .h(rems(33.))
+                    .max_w(relative(0.94))
+                    .max_h(relative(0.94))
+                    .p_6()
+                    .gap_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .shadow_lg()
+                    .child(div().text_lg().font_semibold().truncate().child(title))
+                    .when(!hint.is_empty(), |sheet| {
+                        sheet.child(
                             div()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(hint),
                         )
-                        .child(body)
-                        .child(
-                            h_flex()
-                                .pt_2()
-                                .gap_2()
-                                .children(action)
-                                .child(div().flex_1())
-                                .child(
-                                    Button::new("close-panel")
-                                        .label(if reading { "Done" } else { "Cancel" })
-                                        .when(reading, |button| button.primary())
-                                        .on_click(cx.listener(|d, _, w, cx| d.close_panel(w, cx))),
-                                ),
-                        ),
-                ),
-        )
+                    })
+                    .child(body)
+                    .child(footer),
+            )
     }
 }

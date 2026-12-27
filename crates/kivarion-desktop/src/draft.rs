@@ -61,8 +61,10 @@ impl Draft {
         }
     }
 
-    /// Protected values are not loaded: a field left alone stays as it is.
-    pub fn edit(entry: &Detail) -> Self {
+    /// `reveal` reads a protected value, which the editor then holds behind
+    /// dots. One that cannot be read, or has several lines and would lose its
+    /// breaks in a single line, stays in the core until it is typed over.
+    pub fn edit(entry: &Detail, reveal: impl Fn(&str) -> Option<String>) -> Self {
         let mut draft = Self::new(entry.row.group_id.clone(), false);
         draft.id = Some(entry.row.id.clone());
         draft.template = entry.template.clone();
@@ -77,6 +79,12 @@ impl Draft {
                 None => {
                     draft.original.remove(&field.name);
                     draft.masked.insert(field.name.clone());
+                    match reveal(&field.name).map(Zeroizing::new) {
+                        Some(value) if !value.contains(['\n', '\r']) => {
+                            draft.original.insert(field.name.clone(), value.to_string());
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -109,24 +117,25 @@ impl Draft {
         self.protected.contains(name)
     }
 
-    /// A secret of the entry, whether kept, replaced or cleared here.
-    pub fn is_masked(&self, name: &str) -> bool {
-        self.existing.contains(name) && self.masked.contains(name)
+    /// The value is the one the entry has.
+    pub fn is_untouched(&self, name: &str) -> bool {
+        self.original.contains_key(name) && self.original.get(name) == self.fields.get(name)
     }
 
-    /// A secret the entry has, and the editor does not show.
+    /// A secret the entry has, and the editor could not load.
     pub fn is_kept(&self, name: &str) -> bool {
         self.existing.contains(name)
             && self.masked.contains(name)
             && !self.fields.contains_key(name)
     }
 
-    /// Text from the editor. An empty secret means "leave it as it is", and an
-    /// empty standard field that was never there is not a change.
+    /// Text from the editor. An empty secret that was not loaded means "leave
+    /// it as it is", and an empty standard field that was never there is not a
+    /// change.
     pub fn set(&mut self, name: &str, value: String) {
         let kept = self.existing.contains(name) && self.masked.contains(name);
-        let absent = STANDARD.contains(&name) && !self.original.contains_key(name);
-        if value.is_empty() && (kept || absent) {
+        let missing = !self.original.contains_key(name);
+        if value.is_empty() && missing && (kept || STANDARD.contains(&name)) {
             return self.keep(name);
         }
         if let Some(mut old) = self.fields.insert(name.to_owned(), value) {
@@ -134,14 +143,8 @@ impl Draft {
         }
     }
 
-    /// Empties a secret on request.
-    pub fn clear(&mut self, name: &str) {
-        self.keep(name);
-        self.fields.insert(name.to_owned(), String::new());
-    }
-
     /// Back to the value the entry has.
-    pub fn keep(&mut self, name: &str) {
+    fn keep(&mut self, name: &str) {
         let original = self.original.get(name).cloned();
         let old = match original {
             Some(value) => self.fields.insert(name.to_owned(), value),
@@ -240,6 +243,7 @@ impl Draft {
         }
         card::FIELDS
             .iter()
+            .filter(|f| !self.is_untouched(f.key))
             .find_map(|f| card::error(f.key, self.value(f.key).unwrap_or_default()))
     }
 
@@ -397,11 +401,10 @@ mod tests {
 
     #[test]
     fn custom_fields_renames_and_protection() {
-        let mut draft = Draft::edit(&entry(&[
-            ("Password", None),
-            ("Secret", None),
-            ("Visible", Some("v")),
-        ]));
+        let mut draft = Draft::edit(
+            &entry(&[("Password", None), ("Secret", None), ("Visible", Some("v"))]),
+            |_| None,
+        );
         assert!(!draft.changed() && draft.is_kept("Secret"));
         assert_eq!(draft.custom_names(), ["Secret", "Visible"]);
         for bad in ["title", "SECRET", " x", ""] {
@@ -439,7 +442,7 @@ mod tests {
 
     #[test]
     fn typing_back_is_not_a_change() {
-        let mut draft = Draft::edit(&entry(&[("Password", None), ("URL", Some("a"))]));
+        let mut draft = Draft::edit(&entry(&[("Password", None), ("URL", Some("a"))]), |_| None);
         draft.set("URL", "b".into());
         assert!(draft.changed());
         draft.set("URL", "a".into());
@@ -450,13 +453,30 @@ mod tests {
         assert!(draft.changed());
         draft.set("Password", String::new());
         assert!(!draft.changed() && draft.is_kept("Password"));
-        draft.clear("Password");
+    }
+
+    #[test]
+    fn a_loaded_secret_is_edited_like_any_text() {
+        let detail = entry(&[("Password", None), ("Keys", None), ("Token", None)]);
+        let reveal = |name: &str| match name {
+            "Password" => Some("old".to_owned()),
+            "Keys" => Some("one\ntwo".to_owned()),
+            _ => None,
+        };
+        let mut draft = Draft::edit(&detail, reveal);
+        assert!(!draft.changed() && draft.changes().fields.is_empty());
+        assert_eq!(draft.value("Password"), Some("old"));
+        assert!(draft.is_protected("Password") && draft.changes().protection.is_empty());
+        // Line breaks would be lost in a single line, so the text stays away.
+        assert!(draft.is_kept("Keys") && draft.is_kept("Token"));
+        // Erasing means an empty password; typing it back is no change.
+        draft.set("Password", String::new());
         assert_eq!(
             draft.changes().fields,
             [("Password".into(), String::new())].into()
         );
-        draft.keep("Password");
-        assert!(!draft.changed() && draft.is_kept("Password"));
+        draft.set("Password", "old".into());
+        assert!(!draft.changed());
     }
 
     #[test]
@@ -481,7 +501,7 @@ mod tests {
         assert_eq!(detail.attachments.len(), 2);
 
         // Renamed and unprotected without loading the value.
-        let mut draft = Draft::edit(&detail);
+        let mut draft = Draft::edit(&detail, |_| None);
         assert!(draft.rename_field("Recovery", "Backup code"));
         draft.protect("Backup code", false);
         draft.detach("a.txt");
