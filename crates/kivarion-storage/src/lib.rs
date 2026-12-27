@@ -154,10 +154,14 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 }
 
 impl FileVersion {
-    /// Version of the bytes just written through `file`, from its own handle.
-    pub fn of(file: &fs::File, bytes: &[u8]) -> Self {
+    /// Version of the bytes just written, from the handle they were written
+    /// through. Without it the next comparison reads the file: what is at the
+    /// path by now may already belong to another program.
+    pub fn of(file: Option<&fs::File>, bytes: &[u8]) -> Self {
         Self {
-            identity: file.metadata().map_or([0; 7], |m| os::identity(file, &m)),
+            identity: file
+                .and_then(|f| Some(os::identity(f, &f.metadata().ok()?)))
+                .unwrap_or([0; 7]),
             len: bytes.len() as u64,
             digest: digest(bytes),
         }

@@ -42,12 +42,23 @@ mod unix {
         }
     }
 
-    /// Whether `path` itself, not what it links to, is the open `file`.
-    pub fn is_file_at(file: &fs::File, path: &Path) -> bool {
-        match (file.metadata(), fs::symlink_metadata(path)) {
-            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-            _ => false,
-        }
+    /// Volume and number of an open file. They stay when it is renamed.
+    pub fn file_id(file: &fs::File) -> Option<[i64; 2]> {
+        file.metadata()
+            .ok()
+            .map(|m| [m.dev() as i64, m.ino() as i64])
+    }
+
+    /// The same for what is at `path` itself, not what it links to.
+    pub fn id_at(path: &Path) -> Option<[i64; 2]> {
+        fs::symlink_metadata(path)
+            .ok()
+            .map(|m| [m.dev() as i64, m.ino() as i64])
+    }
+
+    /// The handle of a new file through its exchange with the vault.
+    pub fn during_exchange(file: fs::File) -> Option<fs::File> {
+        Some(file)
     }
 
     pub fn sync_dir(path: &Path) -> io::Result<()> {
@@ -131,7 +142,7 @@ mod windows {
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FileBasicInfo,
-            GetFileInformationByHandle, GetFileInformationByHandleEx, ReplaceFileW,
+            GetFileInformationByHandle, GetFileInformationByHandleEx, MoveFileExW, ReplaceFileW,
             SetFileAttributesW,
         },
         System::{
@@ -225,8 +236,29 @@ mod windows {
         same(inspect(a, true), inspect(b, true))
     }
 
-    pub fn is_file_at(file: &fs::File, path: &Path) -> bool {
-        same(file.try_clone(), inspect(path, false))
+    pub fn file_id(file: &fs::File) -> Option<[i64; 2]> {
+        numbers(file).ok().map(|n| [n[0], n[1]])
+    }
+
+    pub fn id_at(path: &Path) -> Option<[i64; 2]> {
+        file_id(&inspect(path, false).ok()?)
+    }
+
+    /// `ReplaceFileW` shares the new file with nobody, us included, so the
+    /// handle is closed first.
+    pub fn during_exchange(_: fs::File) -> Option<fs::File> {
+        None
+    }
+
+    /// Renames without replacing what may have appeared at `to`.
+    fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: NUL-terminated paths that outlive the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 
     /// The file system journals renames; a directory cannot be flushed.
@@ -256,7 +288,8 @@ mod windows {
 
     /// Puts `a` at `b` and what was at `b` at `a`. Windows has no exchange in
     /// one step: the displaced file goes through a third name beside them and
-    /// is on disk under one of the names at any moment.
+    /// is on disk under one of the names at any moment. Neither file may be
+    /// open without sharing, and `a` may not be open at all.
     pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
         /// The vault was moved away, but the new file did not take its place.
         const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: i32 = 1177;
@@ -269,14 +302,14 @@ mod windows {
         unsafe { SetFileAttributesW(wide(a).as_ptr(), FILE_ATTRIBUTE_NORMAL) };
         if let Err(error) = replace_file(b, a, &between) {
             if error.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
-                fs::rename(&between, b)?;
+                move_new(&between, b)?;
             }
             return Err(error);
         }
-        fs::rename(&between, a).or_else(|error| {
+        move_new(&between, a).or_else(|error| {
             // Undo rather than report a failure with the new file in place.
-            fs::rename(b, a)?;
-            fs::rename(&between, b)?;
+            move_new(b, a)?;
+            move_new(&between, b)?;
             Err(error)
         })
     }
@@ -319,17 +352,17 @@ mod tests {
     use crate::test_support::*;
 
     #[test]
-    fn an_exchange_swaps_the_files_and_keeps_open_handles() {
+    fn an_exchange_swaps_the_files_and_keeps_their_ids() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         fs::write(&a, b"first").unwrap();
         fs::write(&b, b"second").unwrap();
-        let first = fs::File::open(&a).unwrap();
-        assert!(is_file_at(&first, &a) && !is_file_at(&first, &b));
+        let first = file_id(&fs::File::open(&a).unwrap());
+        assert!(first.is_some() && first == id_at(&a) && first != id_at(&b));
         exchange(&a, &b).unwrap();
         assert_eq!(read_bytes(&a), b"second");
         assert_eq!(read_bytes(&b), b"first");
-        assert!(is_file_at(&first, &b) && !is_file_at(&first, &a));
+        assert!(first == id_at(&b) && first != id_at(&a));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 
         // Nothing to displace: the new file stays where it was.

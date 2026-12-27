@@ -8,7 +8,7 @@ use crate::{
     FileVersion, Probe, Stage, Target,
     backup::{RotationError, rotate_backups_with},
     lock::{LockError, SaveLock},
-    os::{exchange, is_file_at, sync_dir},
+    os::{during_exchange, exchange, file_id, id_at, sync_dir},
 };
 use std::{
     fs,
@@ -104,22 +104,29 @@ fn io_at(stage: Stage) -> impl Fn(io::Error) -> SaveError {
 /// The displaced file is deleted only once it proves to be `expected`;
 /// otherwise it goes back and the save is a conflict. A volume that cannot
 /// exchange files gets a plain rename, right after the caller's last check.
+/// Returns the handle of the new file where it could stay open.
 fn replace(
     tmp: tempfile::NamedTempFile,
     path: &Path,
     expected: Option<&FileVersion>,
-) -> Result<fs::File, SaveError> {
+) -> Result<Option<fs::File>, SaveError> {
     let failed = io_at(Stage::Replace);
     let Some(expected) = expected else {
         return tmp
             .persist_noclobber(path)
+            .map(Some)
             .or_else(|e| match e.error.kind() {
                 io::ErrorKind::AlreadyExists => Err(SaveError::Conflict),
-                io::ErrorKind::Unsupported => e.file.persist(path).map_err(|e| failed(e.error)),
+                io::ErrorKind::Unsupported => {
+                    e.file.persist(path).map(Some).map_err(|e| failed(e.error))
+                }
                 _ => Err(failed(e.error)),
             });
     };
-    match exchange(tmp.path(), path) {
+    let (file, tmp) = tmp.into_parts();
+    let ours = file_id(&file);
+    let file = during_exchange(file);
+    match exchange(&tmp, path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SaveError::Conflict),
         Err(e)
@@ -128,23 +135,23 @@ fn replace(
                 io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
             ) =>
         {
-            return tmp.persist(path).map_err(|e| failed(e.error));
+            return tmp.persist(path).map(|_| file).map_err(|e| failed(e.error));
         }
         Err(e) => return Err(failed(e)),
     }
-    let error = match expected.matches(tmp.path()) {
+    let error = match expected.matches(&tmp) {
         // Dropping the temporary path deletes the displaced file.
-        Ok(true) => return Ok(tmp.into_parts().0),
+        Ok(true) => return Ok(file),
         Ok(false) => SaveError::Conflict,
         Err(e) => failed(e),
     };
     // Whatever comes back must be our own file: anything else was written by
     // another program meanwhile and has to stay on disk.
-    let returned = exchange(tmp.path(), path).is_ok() && is_file_at(tmp.as_file(), tmp.path());
+    let returned = exchange(&tmp, path).is_ok() && ours.is_some() && ours == id_at(&tmp);
     if returned {
         return Err(error);
     }
-    let kept = tmp.path().to_owned();
+    let kept = tmp.to_path_buf();
     let _ = tmp.keep();
     Err(SaveError::Rollback(vec![(path.to_owned(), kept)]))
 }
@@ -257,7 +264,7 @@ pub fn save(
     };
 
     // From here on the new database is in place whatever happens.
-    let version = FileVersion::of(&file, data);
+    let version = FileVersion::of(file.as_ref(), data);
     let synced = probe(Stage::DirSync).is_ok() && sync_dir(path).is_ok();
     Ok(Saved { version, synced })
 }

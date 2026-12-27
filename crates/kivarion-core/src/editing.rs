@@ -55,7 +55,7 @@ impl Workspace {
         let (target, file, written, reopened) = write_new(&self.db, key, path)?;
         // From the handle: describes the inode just written, whatever the path
         // points to by now.
-        let version = storage::FileVersion::of(&file, &written);
+        let version = storage::FileVersion::of(Some(&file), &written);
         self.source = Some(target.path().to_owned());
         self.db = reopened;
         self.convertible = None;

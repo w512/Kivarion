@@ -503,7 +503,12 @@ mod tests {
                 Some(Error::Cancelled)
             );
             assert_eq!(Arc::strong_count(&session), 1);
-            assert_eq!(Arc::strong_count(&session.shared), 1);
+            // The writer thread holds the state until it has seen the end.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while Arc::strong_count(&session.shared) > 1 {
+                assert!(std::time::Instant::now() < deadline, "still in use");
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
     }
 
