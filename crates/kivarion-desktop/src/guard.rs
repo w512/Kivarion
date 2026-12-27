@@ -1,0 +1,250 @@
+//! Locking without a question after a time without input. What cannot be
+//! written to the file goes to an encrypted copy, and a notice tells so.
+use crate::{
+    desk::Desk,
+    extra::date,
+    model,
+    settings::{self, Notice},
+};
+use gpui::{prelude::FluentBuilder as _, *};
+use gpui_component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+};
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long the lock waits for the queue.
+const WAIT: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_secs(5);
+const IDLE: &str = "The database was locked after a period of inactivity.";
+
+/// The last input. One clock may stand still while the computer sleeps, the
+/// other one may be set back, so the longer time counts.
+#[derive(Clone, Copy)]
+pub struct Activity(Instant, SystemTime);
+
+impl Activity {
+    pub fn now() -> Self {
+        Self(Instant::now(), SystemTime::now())
+    }
+
+    pub fn idle(&self) -> Duration {
+        self.0.elapsed().max(self.1.elapsed().unwrap_or_default())
+    }
+
+    #[cfg(test)]
+    pub fn ago(time: Duration) -> Self {
+        Self(Instant::now(), SystemTime::now() - time)
+    }
+}
+
+fn now_ms() -> i64 {
+    kivarion_core::millis(Some(SystemTime::now())).unwrap_or_default()
+}
+
+impl Desk {
+    /// Counts the mouse anywhere in the window, menus and questions included.
+    /// Keys are counted by the root element.
+    pub fn listen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let desk = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, w, _| {
+                let seen = move |phase: DispatchPhase, cx: &mut App| {
+                    if phase == DispatchPhase::Capture {
+                        _ = desk.update(cx, |desk, _| desk.activity = Activity::now());
+                    }
+                };
+                let (moved, pressed) = (seen.clone(), seen.clone());
+                w.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| moved(phase, cx));
+                w.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| pressed(phase, cx));
+                w.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| seen(phase, cx));
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    pub fn watch_idle(w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |desk, cx| {
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                let going = desk.update_in(cx, |desk, w, cx| {
+                    let after = Duration::from_secs(60 * u64::from(desk.settings.auto_lock()));
+                    if !after.is_zero() && desk.activity.idle() >= after {
+                        desk.auto_lock(IDLE, w, cx);
+                    }
+                });
+                if going.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_auto_lock(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.settings.set_auto_lock(minutes).is_err() {
+            self.error = Some("The setting could not be saved for the next start.".into());
+        }
+        cx.notify();
+    }
+
+    /// Everything on screen goes at once. The database leaves the window, so
+    /// a late answer of any other operation finds nothing to change.
+    pub fn auto_lock(&mut self, reason: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.locking.is_some() {
+            return;
+        }
+        let Some(mut browser) = self.browser.take() else {
+            if self.opening.is_some() {
+                self.lock(w, cx);
+            } else if self.fresh.is_some() {
+                self.select(None, w, cx);
+            }
+            return;
+        };
+        self.forget_copied(cx);
+        self.prompt = None;
+        self.error = None;
+        let drafted = browser.editor.take().is_some_and(|e| e.draft.changed());
+        browser.read_status();
+        let session = browser.session.clone();
+        if !browser.dirty() {
+            session.lock();
+            return self.locked(drafted, w, cx);
+        }
+        let queued = browser.status.autosave && browser.status.problem.is_none();
+        drop(browser);
+        self.locking = Some(session.clone());
+        self.covered = true;
+        self.focus.focus(w, cx);
+        cx.notify();
+        let name = match self.file.as_ref().and_then(|f| f.file_stem()) {
+            Some(stem) => stem.to_string_lossy().into_owned(),
+            None => self.new_name.clone(),
+        };
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
+        let copy = model::file_name(&format!("{name} recovery {stamp}"));
+        let folder = self.settings.recovery_folder();
+        let work = cx.background_spawn(async move {
+            let status = if queued {
+                session.flush_within(WAIT)
+            } else {
+                session.save_status()
+            };
+            let problem = match &status {
+                Ok(s) if s.revision <= s.saved && s.problem.is_none() => None,
+                Ok(status) => Some(model::problem(status)),
+                Err(_) => Some(None),
+            };
+            let lost = problem.map(|problem| {
+                let path = folder.and_then(|folder| {
+                    settings::private_folder(&folder).ok()?;
+                    let path = folder.join(copy);
+                    session.write_recovery(&path).ok().map(|()| path)
+                });
+                (problem, path)
+            });
+            session.lock();
+            lost
+        });
+        let reason = reason.to_owned();
+        cx.spawn_in(w, async move |desk, cx| {
+            let lost = work.await;
+            _ = desk.update_in(cx, |desk, w, cx| {
+                desk.locking = None;
+                if let Some((problem, recovery)) = lost {
+                    let problem = problem
+                        .unwrap_or_else(|| "The last changes were not saved to the file.".into());
+                    let notice = Notice {
+                        vault: desk.file.as_deref().map(settings::identity),
+                        recovery,
+                        date_ms: now_ms(),
+                        reason: format!("{reason} {problem}"),
+                    };
+                    // It stays in memory and on screen even if this fails.
+                    _ = desk.settings.add_notice(notice);
+                }
+                desk.locked(drafted, w, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn locked(&mut self, drafted: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.lock(w, cx);
+        if drafted {
+            self.error = Some(
+                "Locked after inactivity. Entry changes not saved by then were dropped.".into(),
+            );
+        }
+    }
+
+    pub fn read_notice(&mut self) {
+        self.notice = self.settings.notice(self.file.as_deref());
+    }
+
+    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        if let Some(notice) = self.notice.take() {
+            if self.settings.drop_notice(&notice).is_err() {
+                self.error = Some("The notice will be shown again after a restart.".into());
+            }
+            self.read_notice();
+        }
+        cx.notify();
+    }
+
+    pub fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.notice.as_ref()?;
+        let when = date(Some(notice.date_ms));
+        let text = match &notice.recovery {
+            Some(path) => format!(
+                "{} Changes made before {when} are in an encrypted recovery copy that opens \
+                 with the password and key file used then: {}",
+                notice.reason,
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            None => format!(
+                "{} Changes made before {when} could not be saved and were lost.",
+                notice.reason
+            ),
+        };
+        let theme = cx.theme();
+        let copy = notice.recovery.clone();
+        Some(
+            div()
+                .id("notice")
+                .role(Role::Alert)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.warning)
+                .text_sm()
+                .child(text)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when_some(copy, |row, copy| {
+                            row.child(
+                                Button::new("show-copy")
+                                    .label("Show File")
+                                    .small()
+                                    .on_click(move |_, _, cx| cx.reveal_path(&copy)),
+                            )
+                        })
+                        .child(
+                            Button::new("dismiss")
+                                .label("Dismiss")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|d, _, _, cx| d.dismiss_notice(cx))),
+                        ),
+                ),
+        )
+    }
+}

@@ -1,5 +1,8 @@
 //! The window without a screen, on copies of the public fixtures.
-use crate::{EditEntry, Lock, NewDatabase, NewEntry, SaveEntry, bind, desk::Desk, edit::Text};
+use crate::{
+    EditEntry, Lock, NewDatabase, NewEntry, SaveEntry, bind, desk::Desk, edit::Text,
+    guard::Activity, settings::Settings,
+};
 use gpui::{AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use kivarion_core::{Action, IconChoice, Problem, Session};
@@ -775,4 +778,158 @@ fn an_icon_changes_only_the_entry_it_was_chosen_for(cx: &mut TestAppContext) {
     cx.dispatch_action(Lock);
     cx.run_until_parked();
     assert!(bench.read(cx, |d| d.browser.is_none()));
+}
+
+#[gpui::test]
+fn a_backup_is_restored_and_failed_changes_are_not_dropped_silently(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add("First", "one", cx);
+    bench.session(cx).flush().unwrap();
+    bench.add("Second", "two", cx);
+    bench.session(cx).flush().unwrap();
+
+    // The newest backup is the file before the second entry.
+    let prepare = |cx: &mut VisualTestContext| {
+        bench.desk.update_in(cx, |d, w, cx| {
+            d.open_restore(w, cx);
+            d.submit_restore(w, cx);
+        });
+        cx.run_until_parked();
+    };
+    prepare(cx);
+    bench.answer("Restore this backup?", 1, cx);
+    assert_eq!(bench.session(cx).search("").unwrap().len(), 2);
+    bench.desk.update_in(cx, |d, w, cx| d.close_panel(w, cx));
+    prepare(cx);
+    bench.answer("Restore this backup?", 0, cx);
+    bench.session(cx).flush().unwrap();
+    assert_eq!(stored(&file), [("First".into(), "one".into())]);
+
+    // Another program changes the file: our next change stays in memory.
+    let other = std::fs::read(&file).unwrap();
+    std::fs::write(&file, [other, vec![0]].concat()).unwrap();
+    bench.add("Third", "three", cx);
+    _ = bench.session(cx).flush();
+    cx.run_until_parked();
+    prepare(cx);
+    bench.answer("Restore this backup?", 0, cx);
+    bench.answer("Discard changes that could not be saved?", 1, cx);
+    assert_eq!(bench.session(cx).search("Third").unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn the_master_key_changes_only_with_the_current_one(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let key = bench.dir.path().join("new.key");
+    std::fs::write(&key, "key file").unwrap();
+    let submit = |current: &str, again: &str, cx: &mut VisualTestContext| {
+        let key = key.clone();
+        bench.desk.update_in(cx, |d, w, cx| {
+            let form = d.key_form().unwrap();
+            form.mode = crate::vault::KeyFile::Replace;
+            form.key = Some(key);
+            let inputs = [&form.current, &form.password, &form.again].map(|s| s.input.clone());
+            for (input, text) in inputs.iter().zip([current, "new", again]) {
+                let text = text.to_owned();
+                input.update(cx, |input, cx| input.set_value(text, w, cx));
+            }
+            d.submit_key(w, cx);
+        });
+        cx.run_until_parked();
+        bench
+            .desk
+            .update(cx, |d, _| d.key_form().map(|f| f.message.is_some()))
+    };
+    bench.desk.update_in(cx, |d, w, cx| d.open_key(w, cx));
+    cx.run_until_parked();
+    assert!(
+        bench.read(cx, |d| d.secure.on()),
+        "a password is typed here"
+    );
+    assert_eq!(submit("123", "other", cx), Some(true));
+    assert_eq!(submit("wrong", "new", cx), Some(true));
+    assert_eq!(submit("123", "new", cx), None);
+
+    cx.dispatch_action(Lock);
+    cx.run_until_parked();
+    bench.unlock("123", cx);
+    assert!(bench.read(cx, |d| d.browser.is_none()));
+    bench.desk.update(cx, |d, _| d.key = Some(key.clone()));
+    bench.unlock("new", cx);
+    assert!(bench.read(cx, |d| d.browser.is_some()));
+
+    // The key file in use is never written over by an export.
+    bench.add("First", "pw", cx);
+    let id = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    let session = bench.session(cx);
+    session.add_attachment(&id, "a", b"text".to_vec()).unwrap();
+    bench
+        .desk
+        .update_in(cx, |d, w, cx| d.export(id, "a".into(), key.clone(), w, cx));
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.error.is_some()));
+    assert_eq!(std::fs::read(&key).unwrap(), b"key file");
+}
+
+#[gpui::test]
+fn an_idle_window_locks_and_keeps_what_it_could_not_write(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    let folder = bench.dir.path().join("settings");
+    let idle = |cx: &mut VisualTestContext| {
+        bench.desk.update(cx, |d, _| {
+            d.activity = Activity::ago(Duration::from_secs(61));
+        });
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+    };
+    bench.desk.update(cx, |d, cx| {
+        d.settings = Settings::at(Some(folder.clone()));
+        d.set_auto_lock(1, cx);
+    });
+    // Input counts, wherever it goes.
+    bench.desk.update(cx, |d, _| {
+        d.activity = Activity::ago(Duration::from_secs(61));
+    });
+    cx.simulate_keystrokes("down");
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.browser.is_some()));
+
+    // What the queue can write goes to the file, and there is no notice.
+    bench.add("First", "one", cx);
+    idle(cx);
+    assert!(bench.read(cx, |d| d.browser.is_none()
+        && !d.covered
+        && d.notice.is_none()));
+    assert_eq!(stored(&file), [("First".into(), "one".into())]);
+
+    // A conflict cannot be solved without the person.
+    bench.unlock("123", cx);
+    let other = std::fs::read(&file).unwrap();
+    let other = [other, vec![0]].concat();
+    std::fs::write(&file, &other).unwrap();
+    bench.add("Second", "two", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Draft", cx);
+    idle(cx);
+    let notice = bench.read(cx, |d| {
+        assert!(d.browser.is_none() && d.prompt.is_none() && !d.covered);
+        assert!(d.error.is_some(), "the draft is mentioned");
+        d.notice.clone().unwrap()
+    });
+    assert_eq!(std::fs::read(&file).unwrap(), other, "not overwritten");
+    let mut kept = stored(&notice.recovery.unwrap());
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            ("First".into(), "one".into()),
+            ("Second".into(), "two".into())
+        ]
+    );
+    // It is there after a restart, too.
+    assert!(Settings::at(Some(folder)).notice(Some(&file)).is_some());
 }

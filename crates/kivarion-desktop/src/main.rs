@@ -8,13 +8,16 @@ mod draft;
 mod edit;
 mod extra;
 mod generate;
+mod guard;
 mod look;
 mod model;
 mod save;
 mod secure;
+mod settings;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod start;
+mod vault;
 
 use desk::Desk;
 use gpui::*;
@@ -30,6 +33,8 @@ actions!(
         NewDatabase,
         OpenFile,
         SaveCopy,
+        RestoreBackup,
+        ChangeKey,
         NewEntry,
         NewCard,
         NewGroup,
@@ -74,6 +79,8 @@ fn menus(cx: &mut App) {
             MenuItem::action("New Database…", NewDatabase),
             MenuItem::action("Open Database…", OpenFile),
             MenuItem::action("Save Copy…", SaveCopy),
+            MenuItem::action("Restore Backup…", RestoreBackup),
+            MenuItem::action("Change Master Key…", ChangeKey),
             MenuItem::separator(),
             MenuItem::action("Lock", Lock),
         ]),

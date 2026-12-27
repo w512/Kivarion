@@ -127,6 +127,16 @@ pub fn start(desk: &Entity<Desk>, w: &mut Window, cx: &mut App) {
             picture("history", cx).await;
             _ = desk.update_in(cx, |d, w, cx| {
                 d.close_panel(w, cx);
+                d.open_restore(w, cx);
+            });
+            picture("restore", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.close_panel(w, cx);
+                d.open_key(w, cx);
+            });
+            picture("key", cx).await;
+            _ = desk.update_in(cx, |d, w, cx| {
+                d.close_panel(w, cx);
                 d.request_lock(w, cx);
             });
             picture("locked", cx).await;

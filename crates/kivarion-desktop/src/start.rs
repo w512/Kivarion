@@ -269,6 +269,7 @@ impl Desk {
                             .child(div().text_2xl().font_semibold().child("Kivarion"))
                             .child(div().text_color(muted).child(hint)),
                     )
+                    .children(self.render_notice(cx))
                     .children(rows)
                     .when_some(self.error.clone(), |card, error| {
                         card.child(div().text_sm().text_color(danger).child(error))

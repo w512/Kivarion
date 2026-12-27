@@ -6,6 +6,7 @@ use crate::{
     extra::Panel,
     look,
     model::{self, Line, Opened, Order},
+    vault::vault_menu,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -923,6 +924,10 @@ impl Desk {
         v_flex()
             .size_full()
             .children(self.render_problem(cx))
+            .children(
+                self.render_notice(cx)
+                    .map(|notice| div().p_2().child(notice)),
+            )
             .when_some(self.error.clone(), |body, error| {
                 body.child(div().px_3().py_1().text_color(danger).child(error))
             })
@@ -953,6 +958,7 @@ impl Desk {
         let browser = self.browser.as_ref()?;
         let editable = browser.info.editable || browser.info.can_convert;
         let adding = cx.entity().downgrade();
+        let (whole, idle) = (adding.clone(), self.settings.auto_lock());
         let can_add = editable && browser.parent().is_some_and(|id| !browser.deleted(&id));
         Some(
             h_flex()
@@ -1010,6 +1016,14 @@ impl Desk {
                         .ghost()
                         .small()
                         .on_click(cx.listener(|d, _, w, cx| d.request_lock(w, cx))),
+                )
+                .child(
+                    Button::new("database")
+                        .icon(IconName::Ellipsis)
+                        .tooltip("Database")
+                        .ghost()
+                        .small()
+                        .dropdown_menu(move |menu, _, _| vault_menu(menu, &whole, idle, editable)),
                 ),
         )
     }

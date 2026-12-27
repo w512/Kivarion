@@ -1,11 +1,13 @@
 //! The window: choosing and unlocking a database, locking it, the clipboard.
 use crate::{
-    EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile, Quit, SaveCopy,
-    SaveEntry,
+    ChangeKey, EditEntry, Find, Lock, NewCard, NewDatabase, NewEntry, NewGroup, OpenFile, Quit,
+    RestoreBackup, SaveCopy, SaveEntry,
     ask::Prompt,
     browser::Browser,
+    guard::Activity,
     model::{self, Opened},
     secure::SecureInput,
+    settings::{Notice, Settings},
     start::Fresh,
 };
 use gpui::{prelude::FluentBuilder as _, *};
@@ -44,6 +46,13 @@ pub struct Desk {
     pub prompt: Option<Prompt>,
     /// Data is hidden and commands wait while a write or a copy finishes.
     pub covered: bool,
+    /// Being written by an automatic lock, already out of the window.
+    pub locking: Option<Arc<Session>>,
+    pub activity: Activity,
+    pub settings: Settings,
+    pub notice: Option<Notice>,
+    /// Key files used with the open database: never written over.
+    pub keys: Vec<PathBuf>,
     pub secure: SecureInput,
     hasher: RandomState,
     /// Hash of a secret this window put on the clipboard.
@@ -98,11 +107,18 @@ impl Desk {
             error: None,
             prompt: None,
             covered: false,
+            locking: None,
+            activity: Activity::now(),
+            settings: Settings::load(),
+            notice: None,
+            keys: vec![],
             secure: SecureInput::default(),
             hasher: RandomState::new(),
             copied: None,
             clearing: None,
         };
+        Self::watch_idle(w, cx);
+        desk.read_notice();
         if file.is_some() {
             desk.select(file, w, cx);
         } else {
@@ -139,12 +155,20 @@ impl Desk {
         }
     }
 
+    fn panel_secrets(&self) -> Vec<Entity<InputState>> {
+        let panel = self.browser.as_ref().and_then(|b| b.panel.as_ref());
+        panel.map_or(vec![], |p| p.secrets().into_iter().cloned().collect())
+    }
+
     pub fn conceal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(browser) = &mut self.browser {
             browser.revealed = None;
         }
         if let Some(editor) = self.browser.as_ref().and_then(|b| b.editor.as_ref()) {
             editor.conceal(w, cx);
+        }
+        for input in self.panel_secrets() {
+            input.update(cx, |input, cx| input.set_masked(true, w, cx));
         }
         if let Some(fresh) = &self.fresh {
             fresh.conceal(w, cx);
@@ -162,6 +186,8 @@ impl Desk {
         self.renew(w, cx);
         self.file = file;
         self.key = None;
+        self.keys.clear();
+        self.read_notice();
         self.error = None;
         self.password.update(cx, |input, cx| input.focus(w, cx));
         cx.notify();
@@ -200,6 +226,9 @@ impl Desk {
                 browser.focus.focus(w, cx);
                 browser.refresh(None, w, cx);
                 self.browser = Some(browser);
+                self.read_notice();
+                // A database without a file is not the one of the notice.
+                self.notice = self.notice.take().filter(|n| n.vault.is_some());
             }
             Err(error) => self.error = Some(model::message(error).into()),
         }
@@ -285,7 +314,7 @@ impl Desk {
                 match result {
                     Ok(opened) => {
                         desk.renew(w, cx);
-                        desk.key = None;
+                        desk.keys = desk.key.take().into_iter().collect();
                         desk.show_browser(session.clone(), opened, w, cx);
                     }
                     Err(error) => {
@@ -343,7 +372,9 @@ impl Render for Desk {
             },
             Some(browser) => {
                 let editor = browser.editor.as_ref();
+                let mut secrets = self.panel_secrets().into_iter();
                 editor.is_some_and(|editor| editor.typing_secret(w, cx))
+                    || secrets.any(|input| input.focus_handle(cx).is_focused(w))
             }
         };
         self.secure.set(typing && w.is_window_active());
@@ -373,6 +404,7 @@ impl Render for Desk {
             .size_full()
             .relative()
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|d, _, _, _| d.activity = Activity::now()))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|d, _: &OpenFile, w, cx| d.choose(false, w, cx)))
@@ -383,6 +415,8 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &NewCard, w, cx| d.new_entry(true, w, cx)))
             .on_action(cx.listener(|d, _: &NewGroup, w, cx| d.name_group(false, w, cx)))
             .on_action(cx.listener(|d, _: &EditEntry, w, cx| d.edit_entry(w, cx)))
+            .on_action(cx.listener(|d, _: &RestoreBackup, w, cx| d.open_restore(w, cx)))
+            .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))
             .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
             .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {
                 if d.free() {
@@ -410,6 +444,7 @@ impl Render for Desk {
                     .child(div().w_3().flex_shrink_0()),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .child(self.listen(cx))
             .children(self.render_panel(cx))
             .children(self.render_prompt(cx))
     }

@@ -4,6 +4,7 @@ use crate::{
     desk::Desk,
     look::{self, NAMES},
     model,
+    vault::{KeyForm, RestoreForm},
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -36,9 +37,11 @@ pub enum Panel {
         selected: usize,
     },
     Icons,
+    Restore(RestoreForm),
+    Key(KeyForm),
 }
 
-fn date(ms: Option<i64>) -> String {
+pub fn date(ms: Option<i64>) -> String {
     ms.and_then(chrono::DateTime::from_timestamp_millis)
         .map_or("Unknown date".into(), |date| {
             let local = date.with_timezone(&chrono::Local);
@@ -70,7 +73,7 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Desk {
-    fn same(&self, session: &Arc<kivarion_core::Session>) -> bool {
+    pub fn same(&self, session: &Arc<kivarion_core::Session>) -> bool {
         let same = |b: &Browser| Arc::ptr_eq(&b.session, session);
         self.browser.as_ref().is_some_and(same)
     }
@@ -333,7 +336,7 @@ impl Desk {
         };
         self.error = None;
         let file = file_name(&path);
-        let keep: Vec<PathBuf> = self.key.iter().cloned().collect();
+        let keep = self.keys.clone();
         let work = cx.background_spawn({
             let session = session.clone();
             async move { session.export_attachment(&id, &name, &path, &keep) }
@@ -360,7 +363,7 @@ impl Desk {
         .detach();
     }
 
-    fn open_panel(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_panel(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.panel_focus.focus(w, cx);
         if let Some(browser) = &mut self.browser {
@@ -743,7 +746,21 @@ impl Desk {
                         .on_click(cx.listener(|d, _, w, cx| d.choose_icon(w, cx))),
                 ),
             ),
+            Panel::Restore(form) => (
+                "Restore Backup".into(),
+                "Backups are copies of this file made before each save, newest first.",
+                self.render_restore(form, cx),
+                Self::restore_button(form, cx),
+            ),
+            Panel::Key(form) => (
+                "Change Master Key".into(),
+                "The key is replaced when the file is saved. Backups made before that still open with \
+                 the old password and key file.",
+                self.render_key(form, cx),
+                Some(Self::key_button(form, cx)),
+            ),
         };
+        let reading = matches!(panel, Panel::History { .. });
         let theme = cx.theme();
         Some(
             div()
@@ -760,12 +777,20 @@ impl Desk {
                     let panel = d.browser.as_ref().and_then(|b| b.panel.as_ref());
                     let at = match panel {
                         Some(Panel::History { selected, .. }) => *selected,
+                        Some(Panel::Restore(form)) => form.selected,
                         _ => 0,
                     };
                     match event.keystroke.key.as_str() {
                         "escape" => d.close_panel(w, cx),
-                        "down" => d.pick_version(at + 1, cx),
-                        "up" => d.pick_version(at.saturating_sub(1), cx),
+                        key @ ("down" | "up") => {
+                            let to = if key == "up" {
+                                at.saturating_sub(1)
+                            } else {
+                                at + 1
+                            };
+                            d.pick_version(to, cx);
+                            d.pick_slot(to, cx);
+                        }
                         _ => return,
                     }
                     cx.stop_propagation();
@@ -802,8 +827,8 @@ impl Desk {
                                 .child(div().flex_1())
                                 .child(
                                     Button::new("close-panel")
-                                        .label("Done")
-                                        .primary()
+                                        .label(if reading { "Done" } else { "Cancel" })
+                                        .when(reading, |button| button.primary())
                                         .on_click(cx.listener(|d, _, w, cx| d.close_panel(w, cx))),
                                 ),
                         ),

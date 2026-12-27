@@ -171,8 +171,9 @@ impl Desk {
 
     /// The system ends the app without asking: the last chance to write.
     pub fn write_last(&mut self) {
-        if let Some(browser) = &self.browser {
-            _ = browser.session.flush_within(LAST_WRITE);
+        let open = self.browser.as_ref().map(|b| &b.session);
+        if let Some(session) = open.or(self.locking.as_ref()) {
+            _ = session.flush_within(LAST_WRITE);
         }
     }
 
@@ -370,6 +371,11 @@ impl Desk {
     pub fn render_problem(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let status = &self.browser.as_ref()?.status;
         let text = model::problem(status)?;
+        let text = if status.credentials_pending {
+            format!("{text} The file still opens with the previous password or key file.")
+        } else {
+            text
+        };
         let conflict = status.problem == Some(Problem::Conflict);
         let button = |id: &'static str, label: &'static str| Button::new(id).label(label).small();
         let row = h_flex()

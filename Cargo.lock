@@ -3652,6 +3652,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "kivarion-core",
+ "serde",
  "serde_json",
  "tempfile",
  "zeroize",
