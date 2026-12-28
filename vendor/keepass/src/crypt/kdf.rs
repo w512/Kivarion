@@ -14,6 +14,13 @@ pub(crate) trait Kdf {
     ) -> Result<GenericArray<u8, U32>, CryptographyError>;
 }
 
+// The header names the cost before anything in the file can be verified.
+const MAX_AES_ROUNDS: u64 = 4_000_000_000;
+const MAX_ARGON2_MEMORY: u64 = 4 << 30;
+/// Memory times iterations, in bytes: some minutes of work.
+const MAX_ARGON2_WORK: u64 = 256 << 30;
+const MAX_ARGON2_LANES: u32 = 256;
+
 pub struct AesKdf {
     pub seed: Vec<u8>,
     pub rounds: u64,
@@ -25,6 +32,10 @@ impl Kdf for AesKdf {
         &self,
         composite_key: &GenericArray<u8, U32>,
     ) -> Result<GenericArray<u8, U32>, CryptographyError> {
+        if self.rounds > MAX_AES_ROUNDS {
+            return Err(CryptographyError::KdfTooExpensive);
+        }
+
         let seed_arr = self
             .seed
             .as_slice()
@@ -65,6 +76,14 @@ impl Kdf for Argon2Kdf {
         &self,
         composite_key: &GenericArray<u8, U32>,
     ) -> Result<GenericArray<u8, U32>, CryptographyError> {
+        if self.memory > MAX_ARGON2_MEMORY
+            || self.memory.saturating_mul(self.iterations) > MAX_ARGON2_WORK
+            || self.iterations > u64::from(u32::MAX)
+            || self.parallelism > MAX_ARGON2_LANES
+        {
+            return Err(CryptographyError::KdfTooExpensive);
+        }
+
         // Disable Argon2 multithreading on wasm32 targets to avoid panics on platforms without thread support.
         let thread_mode = if cfg!(target_arch = "wasm32") {
             argon2::ThreadMode::Sequential

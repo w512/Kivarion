@@ -467,18 +467,33 @@ impl Desk {
         cx.notify();
     }
 
-    pub fn copy(&mut self, text: String, secret: bool, cx: &mut Context<Self>) {
-        self.copied = secret.then(|| self.hasher.hash_one(&text));
+    /// False if nothing was copied, which is told.
+    pub fn copy(&mut self, text: String, secret: bool, cx: &mut Context<Self>) -> bool {
+        let hash = secret.then(|| self.hasher.hash_one(&text));
+        // Clipboard managers are asked not to keep a secret.
+        if !(secret && crate::system::copy_secret(&text)) {
+            // Cutting in a field has put it there already.
+            let there = |cx: &App| {
+                let found = cx.read_from_clipboard().and_then(|item| item.text());
+                found.is_some_and(|found| found == text)
+            };
+            if !(secret && cfg!(windows)) || cfg!(test) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            } else if !there(cx) {
+                // Without the marks it would stay in the history of Windows.
+                self.error = Some("Another program is using the clipboard. Try again.".into());
+                cx.notify();
+                return false;
+            }
+        }
+        self.copied = hash;
         self.clearing = None;
         let after = self.settings.values().clipboard();
         if secret && after > 0 {
             self.clear_after(after, cx);
         }
-        // Clipboard managers are asked not to keep a secret.
-        if !(secret && crate::system::copy_secret(&text)) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
         cx.notify();
+        true
     }
 
     fn clear_after(&mut self, seconds: u32, cx: &mut Context<Self>) {

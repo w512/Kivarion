@@ -16,7 +16,7 @@ pub use entries::{
 use keepass::{
     Database, DatabaseKey, DatabaseVersion,
     db::{Entry, EntryId, GroupId, Value},
-    error::{DatabaseOpenError, DatabaseVersionParseError},
+    error::{CryptographyError, DatabaseOpenError, DatabaseVersionParseError},
 };
 pub use kivarion_storage as storage;
 use std::{
@@ -56,8 +56,16 @@ pub enum Error {
     Unsaved,
     #[error("system resources unavailable")]
     System,
+    #[error("key derivation too expensive")]
+    Costly,
 }
 type Result<T> = std::result::Result<T, Error>;
+
+/// The parser is not ours. Should a damaged file make it panic, that must not
+/// end the app: another thread may hold changes that are not saved yet.
+fn contained<T>(parse: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(parse)).unwrap_or(Err(Error::Corrupt))
+}
 
 // Shared with the compatibility executable. Never forward parser diagnostics to UI.
 pub fn decode(bytes: &[u8], key: DatabaseKey) -> Result<Database> {
@@ -66,7 +74,9 @@ pub fn decode(bytes: &[u8], key: DatabaseKey) -> Result<Database> {
         Err(DatabaseVersionParseError::UnexpectedEof) => return Err(Error::Corrupt),
         _ => return Err(Error::Format),
     }
-    Database::parse(bytes, key).map_err(|e| match e {
+    let parse = || Ok(Database::parse(bytes, key));
+    contained(parse)?.map_err(|e| match e {
+        DatabaseOpenError::Cryptography(CryptographyError::KdfTooExpensive) => Error::Costly,
         DatabaseOpenError::Key(_) => Error::Credentials,
         DatabaseOpenError::UnsupportedVersion | DatabaseOpenError::VersionParse(_) => Error::Format,
         DatabaseOpenError::Io(_) => Error::Access,
@@ -98,8 +108,10 @@ fn make_key(password: Option<&str>, key_file: Option<&[u8]>) -> Result<DatabaseK
 fn load(bytes: &[u8], key: &DatabaseKey) -> Result<(Database, bool)> {
     let db = decode(bytes, key.clone())?;
     let supported = matches!(db.config.version, DatabaseVersion::KDB4(0 | 1))
-        && Database::get_xml(&mut &bytes[..], key.clone())
-            .is_ok_and(|xml| policy::recognized(&Zeroizing::new(xml)).unwrap_or(false));
+        && contained(|| {
+            let xml = Database::get_xml(&mut &bytes[..], key.clone());
+            Ok(xml.is_ok_and(|xml| policy::recognized(&Zeroizing::new(xml)).unwrap_or(false)))
+        })?;
     Ok((db, supported))
 }
 
@@ -510,6 +522,134 @@ mod tests {
                 thread::sleep(std::time::Duration::from_millis(5));
             }
         }
+    }
+
+    /// A fixture whose header fields went through `change`, with a checksum
+    /// that is right again: it needs no key.
+    fn with_header(version: u8, change: impl Fn(u8, &mut Vec<u8>)) -> Vec<u8> {
+        use sha2::{Digest as _, Sha256};
+        let old = version == 3;
+        let data: &[u8] = if old {
+            include_bytes!("../../../fixtures/KeePassXC-2.7.12.kdbx")
+        } else {
+            include_bytes!("../../../fixtures/TestDatabase.kdbx")
+        };
+        assert_eq!(data[10], version);
+        let (mut at, mut out) = (12, data[..12].to_vec());
+        loop {
+            let kind = data[at];
+            let (start, len) = if old {
+                (
+                    at + 3,
+                    usize::from(u16::from_le_bytes([data[at + 1], data[at + 2]])),
+                )
+            } else {
+                let len = data[at + 1..at + 5].try_into().unwrap();
+                (at + 5, u32::from_le_bytes(len) as usize)
+            };
+            let mut field = data[start..start + len].to_vec();
+            change(kind, &mut field);
+            out.push(kind);
+            let len = (field.len() as u32).to_le_bytes();
+            out.extend(&len[..if old { 2 } else { 4 }]);
+            out.extend(&field);
+            at = start
+                + data[at + 1..start]
+                    .iter()
+                    .rev()
+                    .fold(0, |n, b| n << 8 | usize::from(*b));
+            if kind == 0 {
+                break;
+            }
+        }
+        if !old {
+            let sum = Sha256::digest(&out);
+            out.extend(&sum[..]);
+            at += 32;
+        }
+        out.extend(&data[at..]);
+        out
+    }
+
+    fn opened(data: &[u8]) -> Option<Error> {
+        let key = DatabaseKey::new().with_password("not the password");
+        decode(data, key).err()
+    }
+
+    #[test]
+    fn a_header_with_short_fields_is_damaged_and_ends_nothing() {
+        for version in [3, 4] {
+            // Only the length matters below, so the rest has to stay as it was.
+            let whole: &[u8] = match version {
+                3 => include_bytes!("../../../fixtures/KeePassXC-2.7.12.kdbx"),
+                _ => include_bytes!("../../../fixtures/TestDatabase.kdbx"),
+            };
+            assert_eq!(with_header(version, |_, _| {}), whole);
+        }
+        // The numbers of the header: compression, rounds, inner cipher.
+        for (version, short, whole) in [(3, 3, 4), (3, 6, 8), (3, 10, 4), (4, 3, 4)] {
+            for len in 0..whole {
+                let data = with_header(version, |kind, field| {
+                    if kind == short {
+                        field.truncate(len);
+                    }
+                });
+                // Not caught on the way: the parser itself refuses it.
+                let key = DatabaseKey::new().with_password("x");
+                assert!(Database::parse(&data, key).is_err());
+                assert_eq!(opened(&data), Some(Error::Corrupt));
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_cut_short_in_the_key_derivation_is_damaged() {
+        let data = with_header(4, |kind, field| {
+            if kind == 11 {
+                // One field, a number of 8 bytes that has only 2.
+                *field = vec![0, 1, 5, 1, 0, 0, 0, b'R', 2, 0, 0, 0, 1, 1, 0];
+            }
+        });
+        assert_eq!(opened(&data), Some(Error::Corrupt));
+    }
+
+    #[test]
+    fn a_panic_of_the_parser_is_a_damaged_file() {
+        let result = contained(|| -> Result<()> { panic!("expected by this test") });
+        assert_eq!(result, Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn the_file_cannot_ask_for_any_amount_of_work() {
+        let rounds = with_header(3, |kind, field| {
+            if kind == 6 {
+                *field = u64::MAX.to_le_bytes().to_vec();
+            }
+        });
+        assert_eq!(opened(&rounds), Some(Error::Costly));
+        for (name, value) in [
+            (b'M', (4_u64 << 30) + 1024),
+            (b'M', u64::MAX),
+            (b'I', u64::MAX),
+            (b'I', 1 << 32),
+        ] {
+            let data = with_header(4, |kind, field| {
+                if kind == 11 {
+                    let name = [1, 0, 0, 0, name];
+                    let at = field.windows(5).position(|w| w == name).unwrap() + 9;
+                    field[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                }
+            });
+            assert_eq!(opened(&data), Some(Error::Costly), "{value}");
+        }
+        let lanes = with_header(4, |kind, field| {
+            if kind == 11 {
+                let at = field.windows(5).position(|w| w == [1, 0, 0, 0, b'P']);
+                let at = at.unwrap() + 9;
+                field[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            }
+        });
+        assert_eq!(opened(&lanes), Some(Error::Costly));
     }
 
     #[test]

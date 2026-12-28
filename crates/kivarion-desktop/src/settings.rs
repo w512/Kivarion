@@ -306,7 +306,11 @@ pub fn private_folder(path: &Path) -> io::Result<()> {
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    builder.create(path)?;
+    // One made by Kivarion 1.8 was open to everyone.
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
 }
 
 impl Settings {
@@ -319,6 +323,9 @@ impl Settings {
             values: Values::default(),
             folder,
         };
+        if let Some(folder) = settings.folder.as_ref().filter(|f| f.is_dir()) {
+            _ = private_folder(folder);
+        }
         settings.read();
         settings
     }
@@ -404,6 +411,19 @@ mod tests {
         assert_eq!(Settings::at(folder).values().auto_lock(), 0);
         let aside = dir.path().join("new/folder/settings.damaged.json");
         assert_eq!(std::fs::read(aside).unwrap(), b"{");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_folder_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("old");
+        std::fs::create_dir(&folder).unwrap();
+        let mode = || std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Settings::at(Some(folder.clone()));
+        assert_eq!(mode(), 0o700);
     }
 
     #[test]

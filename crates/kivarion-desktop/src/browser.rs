@@ -486,8 +486,9 @@ impl Desk {
                 Err(_) => return,
             },
         };
-        self.copy(model::for_copy(card, name, value), secret, cx);
-        self.mark_copied(name, cx);
+        if self.copy(model::for_copy(card, name, value), secret, cx) {
+            self.mark_copied(name, cx);
+        }
     }
 
     fn mark_copied(&mut self, name: &str, cx: &mut Context<Self>) {

@@ -2,7 +2,7 @@ use crate::{
     config::{CompressionConfig, DatabaseConfig, InnerCipherConfig, KdfConfig, OuterCipherConfig},
     crypt::{calculate_sha256, ciphers::Cipher},
     db::{Database, DatabaseFormatError, DatabaseOpenError},
-    format::DatabaseVersion,
+    format::{read_u32, read_u64, DatabaseVersion},
     key::{DatabaseKey, DatabaseKeyError},
 };
 
@@ -84,7 +84,9 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 
             // COMPRESSIONFLAGS - first byte determines compression of payload
             3 => {
-                compression = Some(CompressionConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                compression = Some(CompressionConfig::try_from(
+                    read_u32(entry_buffer).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?,
+                )?);
             }
 
             // MASTERSEED - Master seed for deriving the master key
@@ -94,7 +96,7 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
             5 => transform_seed = Some(entry_buffer.to_vec()),
 
             // TRANSFORMROUNDS - Number of rounds used in derivation of transformed key
-            6 => transform_rounds = Some(LittleEndian::read_u64(entry_buffer)),
+            6 => transform_rounds = Some(read_u64(entry_buffer).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?),
 
             // ENCRYPTIONIV - Initialization Vector for decrypting the payload
             7 => outer_iv = Some(entry_buffer.to_vec()),
@@ -108,7 +110,9 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
             // INNERRANDOMSTREAMID - specifies which cipher suite
             //                       to use for decrypting the inner protected values
             10 => {
-                inner_cipher = Some(InnerCipherConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                inner_cipher = Some(InnerCipherConfig::try_from(
+                    read_u32(entry_buffer).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?,
+                )?);
             }
 
             _ => {

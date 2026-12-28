@@ -10,6 +10,7 @@ mod edit;
 mod extra;
 mod generate;
 mod guard;
+mod image;
 mod legacy;
 mod licenses;
 mod look;

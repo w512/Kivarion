@@ -4,6 +4,16 @@
 
 - An error message above the list can be closed.
 - When icon.horse has no icon of a site, Kivarion can look for it on the site itself. If site icons were already on, it asks once.
+- Icons in the `.ico` format are shown.
+
+### Security
+
+- An SVG icon or attachment can no longer make Kivarion open files or network folders named in it. Such pictures are not drawn.
+- A damaged GIF no longer keeps the processor busy until the app quits, and a small file cannot unpack to a huge picture.
+- A `.kdbx` file with a damaged header no longer ends the app.
+- A file that asks for more than 4 GB of memory or for minutes of work to unlock is refused before the work begins.
+- On Linux the automatic lock on sleep and screen lock survives a lost connection to D-Bus.
+- On Windows a password is never copied without the marks that keep it out of the clipboard history.
 
 ## 2.0.0
 

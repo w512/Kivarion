@@ -2,7 +2,6 @@
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{ActiveTheme as _, Icon, StyledExt as _, Theme, ThemeMode, ThemeSet};
 use gpui_kit_assets::{Assets, IconName, icon_assets};
-use kivarion_core::image_type;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -511,8 +510,9 @@ pub fn app_icon() -> Arc<Image> {
     .clone()
 }
 
+/// An icon, unless it is damaged or not safe to draw.
 pub fn picture(data: Vec<u8>) -> Option<Arc<Image>> {
-    let format = ImageFormat::from_mime_type(image_type(&data)?)?;
+    let format = crate::image::check(&data, crate::image::ICON)?;
     Some(Arc::new(Image::from_bytes(format, data)))
 }
 
@@ -631,7 +631,8 @@ mod tests {
 
     #[test]
     fn pictures_are_known_by_content() {
-        assert!(picture(b"\x89PNG\r\n".to_vec()).is_some());
+        assert!(picture(include_bytes!("../assets/icon.png").to_vec()).is_some());
+        assert!(picture(b"\x89PNG\r\n".to_vec()).is_none());
         assert!(picture(b"text".to_vec()).is_none());
     }
 }

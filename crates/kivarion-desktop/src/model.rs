@@ -38,6 +38,10 @@ pub fn message(error: Error) -> &'static str {
         Error::Credentials => "Incorrect password or key file. Check both and try again.",
         Error::Format => "Unsupported file. Choose a KDBX 3.1, 4.0 or 4.1 database.",
         Error::Corrupt => "The database appears damaged. Try a backup copy.",
+        Error::Costly => {
+            "Unlocking this file would take too much memory or time. Lower its key derivation \
+             settings in another KeePass program."
+        }
         Error::Closed | Error::Cancelled => "The database is locked.",
         Error::System => {
             "The system could not start background saving. Close some apps and try again."

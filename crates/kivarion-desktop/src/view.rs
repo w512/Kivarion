@@ -3,6 +3,7 @@
 use crate::{
     desk::Desk,
     extra::Panel,
+    image,
     quick::{self, Preview},
 };
 use futures::{FutureExt as _, channel::oneshot};
@@ -11,7 +12,6 @@ use gpui_component::{
     button::Button,
     input::{Textarea, TextareaState},
 };
-use kivarion_core::image_type;
 use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
@@ -65,8 +65,8 @@ impl Desk {
             let renderer = cx.svg_renderer();
             async move {
                 let data: Zeroizing<Vec<u8>> = session.attachment_data(&id, &name)?;
-                let format = image_type(&data).filter(|_| data.len() <= IMAGE_LIMIT);
-                if let Some(format) = format.and_then(ImageFormat::from_mime_type)
+                let small = data.len() <= IMAGE_LIMIT;
+                if let Some(format) = small.then(|| image::check(&data, image::VIEW)).flatten()
                     && let Ok(picture) =
                         Image::from_bytes(format, data.to_vec()).to_image_data(renderer)
                 {

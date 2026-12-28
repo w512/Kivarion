@@ -338,7 +338,7 @@ impl Desk {
             .capture_action(cx.listener(move |_, _: &input::Cut, w, cx| {
                 // The field removes the text itself, then the copy is replaced.
                 if let Some(text) = chosen(&cut, cx) {
-                    cx.defer_in(w, |d, _, cx| d.copy(text, true, cx));
+                    cx.defer_in(w, |d, _, cx| _ = d.copy(text, true, cx));
                 }
             }))
             .child(input)

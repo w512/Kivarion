@@ -553,7 +553,12 @@ mod platform {
 mod platform {
     use super::Tell;
     use arboard::SetExtLinux as _;
-    use std::{collections::HashMap, sync::Mutex, thread, time::Duration};
+    use std::{
+        collections::HashMap,
+        sync::Mutex,
+        thread,
+        time::{Duration, Instant},
+    };
     use zbus::{
         MatchRule, Result,
         blocking::{Connection, MessageIterator, Proxy},
@@ -564,14 +569,41 @@ mod platform {
     const LOGIN: &str = "org.freedesktop.login1";
     const SESSION: &str = "org.freedesktop.login1.Session";
 
+    const FIRST: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 500 });
+    const LONGEST: Duration = Duration::from_secs(60);
+
     pub struct Watch;
 
     /// The threads end with the process, or once nobody listens.
     pub fn watch(tell: Tell) -> Watch {
         let other = tell.clone();
-        thread::spawn(move || _ = logind(&tell));
-        thread::spawn(move || _ = screen_saver(&other));
+        thread::spawn(move || keep(|| logind(&tell)));
+        thread::spawn(move || keep(|| screen_saver(&other)));
         Watch
+    }
+
+    /// Listens again after a lost connection: without it the database would
+    /// stay open while the computer sleeps, and nobody would know. `listen`
+    /// returns without an error only once nobody wants to hear more.
+    fn keep(mut listen: impl FnMut() -> Result<()>) {
+        let mut pause = FIRST;
+        loop {
+            let begun = Instant::now();
+            if listen().is_ok() {
+                return;
+            }
+            // Without a bus at all it asks less and less often.
+            pause = if begun.elapsed() > LONGEST {
+                FIRST
+            } else {
+                (pause * 2).min(LONGEST)
+            };
+            thread::sleep(pause);
+        }
+    }
+
+    fn lost() -> zbus::Error {
+        zbus::Error::Failure("The connection ended".into())
     }
 
     fn logind(tell: &Tell) -> Result<()> {
@@ -624,10 +656,10 @@ mod platform {
                 _ => true,
             };
             if !heard {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
+        Err(lost())
     }
 
     /// Desktops that do not tell logind: each has a name of its own for it.
@@ -645,10 +677,10 @@ mod platform {
                 && message.body().deserialize::<bool>().unwrap_or(false)
                 && !tell.now()
             {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
+        Err(lost())
     }
 
     pub use super::plain::{Cover, View, cover, hide, minimize, redraw, view};
@@ -687,6 +719,23 @@ mod platform {
             _ = board.clear();
         }
         true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn a_lost_connection_is_made_again() {
+            let mut times = 0;
+            super::keep(|| {
+                times += 1;
+                if times < 4 {
+                    Err(super::lost())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(times, 4);
+        }
     }
 }
 
@@ -802,7 +851,7 @@ mod platform {
         // SAFETY: the clipboard is closed on every way out once it is open.
         unsafe {
             // Another program may hold it for a moment.
-            let opened = (0..5).any(|n| {
+            let opened = (0..20).any(|n| {
                 if n > 0 {
                     thread::sleep(Duration::from_millis(10));
                 }

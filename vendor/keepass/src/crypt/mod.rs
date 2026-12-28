@@ -78,4 +78,8 @@ pub enum CryptographyError {
     /// Errors related to the Argon2 key derivation function
     #[error(transparent)]
     Argon2(#[from] argon2::Error),
+
+    /// The file asks for more memory or time than any sensible database
+    #[error("The key derivation function is too expensive")]
+    KdfTooExpensive,
 }

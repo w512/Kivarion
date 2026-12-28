@@ -17,6 +17,7 @@ use crate::{
             INNER_HEADER_BINARY_ATTACHMENTS, INNER_HEADER_END, INNER_HEADER_RANDOM_STREAM_ID,
             INNER_HEADER_RANDOM_STREAM_KEY,
         },
+        read_u32,
         variant_dictionary::VariantDictionary,
         DatabaseVersion,
     },
@@ -196,7 +197,9 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
             }
 
             HEADER_COMPRESSION_ID => {
-                compression_config = Some(CompressionConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                compression_config = Some(CompressionConfig::try_from(
+                    read_u32(entry_buffer).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?,
+                )?);
             }
 
             HEADER_MASTER_SEED => master_seed = Some(entry_buffer.to_vec()),
@@ -316,7 +319,9 @@ fn parse_inner_header(
             INNER_HEADER_END => break,
 
             INNER_HEADER_RANDOM_STREAM_ID => {
-                inner_random_stream = Some(InnerCipherConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+                inner_random_stream = Some(InnerCipherConfig::try_from(
+                    read_u32(entry_buffer).ok_or(Kdbx4InnerHeaderError::UnexpectedEof)?,
+                )?);
             }
 
             INNER_HEADER_RANDOM_STREAM_KEY => inner_random_stream_key = Some(entry_buffer.to_vec()),

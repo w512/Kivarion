@@ -17,6 +17,15 @@ use byteorder::WriteBytesExt;
 use byteorder::{ByteOrder, LittleEndian};
 use thiserror::Error;
 
+/// The number at the beginning of a field, whose length comes from the file.
+pub(crate) fn read_u32(field: &[u8]) -> Option<u32> {
+    field.get(..4).map(LittleEndian::read_u32)
+}
+
+pub(crate) fn read_u64(field: &[u8]) -> Option<u64> {
+    field.get(..8).map(LittleEndian::read_u64)
+}
+
 const KDBX_IDENTIFIER: [u8; 4] = [0x03, 0xd9, 0xa2, 0x9a];
 
 /// Identifier for KeePass 1 format.

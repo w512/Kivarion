@@ -11,6 +11,7 @@ use thiserror::Error;
 
 #[cfg(feature = "save_kdbx4")]
 use crate::format::io::WriteLengthTaggedExt;
+use crate::format::{read_u32, read_u64};
 
 pub const VARIANT_DICTIONARY_VERSION: u16 = 0x100;
 // The high byte is the major version; the low byte, the minor version, can be ignored.
@@ -91,11 +92,19 @@ impl VariantDictionary {
             pos += value_length;
 
             let value = match value_type {
-                U32_TYPE_ID => VariantDictionaryValue::UInt32(LittleEndian::read_u32(value_buffer)),
-                U64_TYPE_ID => VariantDictionaryValue::UInt64(LittleEndian::read_u64(value_buffer)),
+                U32_TYPE_ID => VariantDictionaryValue::UInt32(
+                    read_u32(value_buffer).ok_or(VariantDictionaryError::UnexpectedEof)?,
+                ),
+                U64_TYPE_ID => VariantDictionaryValue::UInt64(
+                    read_u64(value_buffer).ok_or(VariantDictionaryError::UnexpectedEof)?,
+                ),
                 BOOL_TYPE_ID => VariantDictionaryValue::Bool(value_buffer != [0]),
-                I32_TYPE_ID => VariantDictionaryValue::Int32(LittleEndian::read_i32(value_buffer)),
-                I64_TYPE_ID => VariantDictionaryValue::Int64(LittleEndian::read_i64(value_buffer)),
+                I32_TYPE_ID => VariantDictionaryValue::Int32(
+                    read_u32(value_buffer).ok_or(VariantDictionaryError::UnexpectedEof)? as i32,
+                ),
+                I64_TYPE_ID => VariantDictionaryValue::Int64(
+                    read_u64(value_buffer).ok_or(VariantDictionaryError::UnexpectedEof)? as i64,
+                ),
                 STR_TYPE_ID => {
                     VariantDictionaryValue::String(String::from_utf8_lossy(value_buffer).to_string())
                 }
