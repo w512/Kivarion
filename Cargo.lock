@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "kivarion-desktop"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "arboard",
  "block2 0.6.2",

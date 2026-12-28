@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.1
 
 - An error message above the list can be closed.
 - When icon.horse has no icon of a site, Kivarion can look for it on the site itself. If site icons were already on, it asks once.
