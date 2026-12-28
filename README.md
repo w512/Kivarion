@@ -2,7 +2,12 @@
 
 A password manager that works with KeePass databases (`.kdbx` files). There is no account and no cloud: a database is a file on your disk, and you decide where it is kept.
 
-**Kivarion 2 is in development.** It will run on macOS, Windows and Linux. The last released version for all three systems is [1.8.1](https://github.com/w512/Kivarion/releases/tag/v1.8.1). Everything is written in Rust: the shared core and a client on [GPUI](https://www.gpui.rs) for all three systems.
+It runs on macOS, Windows and Linux. [Download the latest release](https://github.com/w512/Kivarion/releases/latest). Everything is written in Rust: the shared core and a client on [GPUI](https://www.gpui.rs) for all three systems.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/dark.png">
+  <img src=".github/screenshots/light.png" alt="The Kivarion window with groups, a list of entries and an open entry">
+</picture>
 
 ## Features
 
