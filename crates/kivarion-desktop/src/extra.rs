@@ -3,7 +3,8 @@ use crate::{
     browser::Browser,
     desk::Desk,
     look::{self, NAMES},
-    model, site,
+    model,
+    site::{self, Source},
     vault::{KeyForm, RestoreForm},
     view::View,
 };
@@ -38,7 +39,7 @@ pub enum Panel {
         selected: usize,
     },
     Icons {
-        /// The request to icon.horse whose answer is awaited.
+        /// The request for a site icon whose answer is awaited.
         asking: Option<usize>,
     },
     Restore(RestoreForm),
@@ -494,6 +495,10 @@ impl Desk {
 
     /// The panel stays open meanwhile; closing it drops the answer.
     pub fn download_icon(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.download_from(Source::Service, w, cx);
+    }
+
+    fn download_from(&mut self, source: Source, w: &mut Window, cx: &mut Context<Self>) {
         let Some(domain) = self.domain().filter(|_| self.settings.values().site_icons) else {
             return;
         };
@@ -511,7 +516,16 @@ impl Desk {
         }
         cx.notify();
         let asked = domain.clone();
-        let work = cx.background_spawn(async move { fetch(&asked) });
+        let direct = self.settings.values().site_direct;
+        let work = cx.background_spawn(async move {
+            let ask = |source| fetch(&asked, source).filter(|d| look::picture(d.clone()).is_some());
+            let first = ask(source);
+            if first.is_none() && source == Source::Service && direct {
+                ask(Source::Site)
+            } else {
+                first
+            }
+        });
         cx.spawn_in(w, async move |desk, cx| {
             let data = work.await;
             _ = desk.update_in(cx, |desk, w, cx| {
@@ -525,17 +539,51 @@ impl Desk {
                 if desk.domain().as_ref() != Some(&domain) || !desk.settings.values().site_icons {
                     return;
                 }
-                match data.filter(|data| look::picture(data.clone()).is_some()) {
+                match data {
                     Some(data) => desk.change_entry(id, w, cx, move |session, id| {
                         let name = Some(domain);
                         let choice = IconChoice::Image { data, name };
                         session.set_icon(id, choice).map(|_| ())
                     }),
-                    None => desk.tell(format!("No icon of {domain} could be downloaded."), cx),
+                    None if source == Source::Service && !direct => {
+                        desk.ask_site(domain, id, w, cx);
+                    }
+                    None => desk.no_icon(&domain, cx),
                 }
             });
         })
         .detach();
+    }
+
+    fn no_icon(&mut self, domain: &str, cx: &mut Context<Self>) {
+        self.tell(format!("No icon of {domain} could be downloaded."), cx);
+    }
+
+    /// Once, for those who agreed to icon.horse only.
+    fn ask_site(&mut self, domain: String, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.ask(
+            (
+                format!("Look for an icon on {domain}?"),
+                "icon.horse has no icon of this site. Kivarion can ask the site itself, which \
+                 then sees the address of your computer. Nothing else of the entry is sent. \
+                 You will not be asked again.",
+            ),
+            &["Ask the Site", "Cancel"],
+            None,
+            w,
+            cx,
+            move |desk, choice, _, w, cx| {
+                if choice != 0 {
+                    return desk.no_icon(&domain, cx);
+                }
+                desk.set_option(w, cx, |v| v.site_direct = true);
+                let same = desk.subject().is_some_and(|(_, now)| now == id);
+                if same && desk.free() && desk.domain().as_ref() == Some(&domain) {
+                    desk.open_panel(Panel::Icons { asking: None }, w, cx);
+                    desk.download_from(Source::Site, w, cx);
+                }
+            },
+        );
     }
 
     /// The size is checked before the file is read.
@@ -832,7 +880,7 @@ impl Desk {
                     if site {
                         "With the first icon the entry shows a letter. An image is stored inside \
                          the database, up to 256 KB. Downloading a site icon sends the domain of \
-                         the entry, and nothing else, to icon.horse."
+                         the entry to icon.horse. If it has no icon, the site itself is asked."
                     } else {
                         "Standard icons are stored as a number and each app draws them in its own \
                          style. With the first one the entry shows a letter. An image is stored \
@@ -853,7 +901,7 @@ impl Desk {
                                 row.child(
                                     Button::new("site-icon")
                                         .label("Download Site Icon")
-                                        .tooltip(format!("Sends {domain} to icon.horse"))
+                                        .tooltip(format!("Asks icon.horse, then {domain}"))
                                         .loading(asking.is_some())
                                         .on_click(
                                             cx.listener(|d, _, w, cx| d.download_icon(w, cx)),

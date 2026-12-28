@@ -1195,7 +1195,26 @@ impl Desk {
                     .map(|notice| div().p_2().child(notice)),
             )
             .when_some(self.error.clone(), |body, error| {
-                body.child(div().px_3().py_1().text_color(danger).child(error))
+                body.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().text_color(danger).child(error))
+                        .child(
+                            div().debug_selector(|| "close-error".into()).child(
+                                Button::new("close-error")
+                                    .icon(IconName::Close)
+                                    .tooltip("Dismiss")
+                                    .ghost()
+                                    .xsmall()
+                                    .on_click(cx.listener(|d, _, _, cx| {
+                                        d.error = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
             })
             .child(
                 div().flex_1().min_h_0().child(

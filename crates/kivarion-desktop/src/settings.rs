@@ -105,6 +105,8 @@ pub struct Values {
     pub widths: Option<(f32, f32)>,
     /// Sends the domain of an entry to icon.horse on request.
     pub site_icons: bool,
+    /// Asks the site itself when icon.horse has no icon.
+    pub site_direct: bool,
     bonds: Vec<Bond>,
     /// The database changed last comes first.
     trees: Vec<Tree>,
@@ -134,6 +136,7 @@ impl Default for Values {
             remember_keys: true,
             widths: None,
             site_icons: false,
+            site_direct: false,
             bonds: vec![],
             trees: vec![],
             notices: vec![],

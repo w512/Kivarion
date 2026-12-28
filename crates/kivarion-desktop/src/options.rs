@@ -394,12 +394,13 @@ impl Desk {
                 "site-icons",
                 "Offer to download site icons",
                 values.site_icons,
-                |v, on| v.site_icons = on,
+                |v, on| (v.site_icons, v.site_direct) = (on, on),
                 cx,
             ))
             .child(note(
                 "On request the domain of the entry is sent to icon.horse, so that service \
-                 learns which site it is.",
+                 learns which site it is. If it has no icon, Kivarion asks the site itself, \
+                 which sees the address of your computer.",
                 cx,
             ))
             .children(self.render_updates(cx))

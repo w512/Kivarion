@@ -8,6 +8,7 @@ use crate::{
     guard::Activity,
     model::Order,
     settings::Settings,
+    site::Source,
     sparkle::Install,
     touch::{Keeper, Refusal},
     view::View,
@@ -1865,9 +1866,17 @@ fn a_site_icon_is_fetched_on_request_only(cx: &mut TestAppContext) {
     let sent = Arc::new(Mutex::new(vec![]));
     let (log, icon) = (sent.clone(), include_bytes!("../assets/icon.png"));
     bench.desk.update(cx, |d, _| {
-        d.fetch = Arc::new(move |domain| {
-            log.lock().unwrap().push(domain.to_owned());
-            (domain != "none.example").then(|| icon[..].to_vec())
+        d.fetch = Arc::new(move |domain, source| {
+            let asked = match source {
+                Source::Service => domain.to_owned(),
+                Source::Site => format!("site {domain}"),
+            };
+            log.lock().unwrap().push(asked);
+            let found = match source {
+                Source::Service => domain == "a.example",
+                Source::Site => domain != "none.example",
+            };
+            found.then(|| icon[..].to_vec())
         });
     });
     let add = |address: &str, cx: &mut VisualTestContext| {
@@ -1908,10 +1917,36 @@ fn a_site_icon_is_fetched_on_request_only(cx: &mut TestAppContext) {
     assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().panel.is_none()));
     assert_eq!(*sent.lock().unwrap(), ["a.example", "a.example"]);
 
+    // The site itself is asked only after a question, once.
+    let last = || sent.lock().unwrap().last().unwrap().clone();
+    add("b.example", cx);
+    download(cx);
+    bench.answer("Look for an icon on b.example?", 1, cx);
+    assert!(!iconed(cx) && bench.read(cx, |d| d.error.is_some()));
+    assert_eq!(last(), "b.example");
+    bench.desk.update_in(cx, |d, w, cx| d.open_icons(w, cx));
+    cx.run_until_parked();
+    download(cx);
+    bench.answer("Look for an icon on b.example?", 0, cx);
+    assert!(iconed(cx) && bench.read(cx, |d| d.error.is_none() && d.free()));
+    assert_eq!(last(), "site b.example");
+    add("c.example", cx);
+    download(cx);
+    assert!(iconed(cx) && bench.read(cx, |d| d.prompt.is_none()));
+    assert_eq!(last(), "site c.example");
+
     add("none.example", cx);
     download(cx);
     assert!(!iconed(cx));
     assert!(bench.read(cx, |d| d.error.is_some()));
+
+    // The message stays until it is closed, and the entry stays open.
+    let button = cx.debug_bounds("close-error").unwrap().center();
+    cx.simulate_click(button, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bench.read(cx, |d| d.error.is_none()));
+    assert!(bench.read(cx, |d| d.browser.as_ref().unwrap().entry.is_some()));
+    assert!(cx.debug_bounds("close-error").is_none());
 }
 
 #[gpui::test]

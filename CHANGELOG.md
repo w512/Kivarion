@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An error message above the list can be closed.
+- When icon.horse has no icon of a site, Kivarion can look for it on the site itself. If site icons were already on, it asks once.
+
 ## 2.0.0
 
 Kivarion is now written entirely in Rust, with one native client for macOS, Windows and Linux instead of Tauri.
