@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.2
 
 - The window opens where it was, with the same size, maximized or not.
 - The columns of groups and entries keep their widths when the size of the window changes.

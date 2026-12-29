@@ -1,19 +1,21 @@
-# Kivarion 2.0.1
+# Kivarion 2.0.2
 
-This version fixes security problems found in a review of the whole app. Updating is recommended for everyone.
+This version remembers its window, tells about new versions on Windows and Linux, and fixes several errors.
 
-## Security
+## New
 
-- **Pictures.** An SVG icon or attachment can no longer make Kivarion open files or network folders named in it. A damaged GIF no longer keeps the processor busy, and a small file cannot unpack to a huge picture.
-- **Damaged databases.** A `.kdbx` file with a damaged header no longer ends the app. A file that asks for more than 4 GB of memory or for minutes of work to unlock is refused.
-- **Linux.** The automatic lock on sleep and screen lock survives a lost connection to D-Bus.
-- **Windows.** A password is never copied without the marks that keep it out of the clipboard history.
+- **Window.** Kivarion opens where you left it, with the same size, maximized or not.
+- **New versions on Windows and Linux.** Turn on **Settings… → Updates → Look for new versions every day**, and Kivarion tells you when there is one. Nothing is downloaded by itself.
+- **Large windows.** **Settings… → Use the full width for entry details** lets an entry fill the window.
+- **Site addresses** open with a click. A part of an address can still be selected with a drag.
 
-## Also new
+## Fixed
 
-- When icon.horse has no icon of a site, Kivarion can look for it on the site itself. If site icons were already on, it asks once.
-- Icons in the `.ico` format are shown.
-- An error message above the list can be closed.
+- The columns of groups and entries keep their widths when the window changes its size.
+- A wrong password for a KDBX 3.1 file is no longer reported as a damaged database.
+- **Reload…** is offered after any failed write, not only when another program changed the file.
+
+If you still use 2.0.0 or an earlier version, please update: 2.0.1 fixed security problems.
 
 ## Before you upgrade from 1.8
 
@@ -23,14 +25,14 @@ This version fixes security problems found in a review of the whole app. Updatin
 - **On Windows**, a copy installed from the `.msi` file has to be removed first in **Settings → Apps**. The `.exe` installer replaces its own earlier version.
 - **On Linux**, there is no `.rpm` package any more. Use the AppImage.
 
-See the [changelog](https://github.com/w512/Kivarion/blob/v2.0.1/CHANGELOG.md) for all changes.
+See the [changelog](https://github.com/w512/Kivarion/blob/v2.0.2/CHANGELOG.md) for all changes.
 
 ## Install
 
 Quit the previous version first.
 
-- **macOS 13 or later**, Apple Silicon or Intel: open `Kivarion-2.0.1-universal.dmg` and drag Kivarion to Applications. The app and the image are signed and notarized.
-- **Windows 10 or 11**, x64: run `Kivarion-2.0.1-x64-setup.exe`. It installs for the current user, without administrator rights. The installer is not signed, so Windows may show a warning.
-- **Linux**, x86_64 with Vulkan and glibc 2.39 (Ubuntu 24.04, Debian 13 or later): install `Kivarion-2.0.1_amd64.deb`, or make `Kivarion-2.0.1-x86_64.AppImage` executable and run it.
+- **macOS 13 or later**, Apple Silicon or Intel: open `Kivarion-2.0.2-universal.dmg` and drag Kivarion to Applications. The app and the image are signed and notarized.
+- **Windows 10 or 11**, x64: run `Kivarion-2.0.2-x64-setup.exe`. It installs for the current user, without administrator rights. The installer is not signed, so Windows may show a warning.
+- **Linux**, x86_64 with Vulkan and glibc 2.39 (Ubuntu 24.04, Debian 13 or later): install `Kivarion-2.0.2_amd64.deb`, or make `Kivarion-2.0.2-x86_64.AppImage` executable and run it.
 
 `SHA256SUMS.txt` has the checksums of the Windows and Linux files.
