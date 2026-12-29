@@ -9,6 +9,7 @@ use crate::{
     licenses::Licenses,
     look,
     model::{self, Opened},
+    place::Place,
     secure::SecureInput,
     settings::{Notice, Settings},
     site,
@@ -74,6 +75,9 @@ pub struct Desk {
     clearing: Option<Task<()>>,
     /// Keeps the height of the notes a moment after the last move.
     pub stretching: Option<Task<()>>,
+    /// Where the window is now, until that is written.
+    pub place: Option<Place>,
+    pub settling: Option<Task<()>>,
     pub hover: crate::drag::Hover,
     pub keeper: Arc<dyn Keeper>,
     /// This computer can ask for a finger.
@@ -117,7 +121,9 @@ impl Desk {
             cx.notify();
         })
         .detach();
+        cx.observe_window_bounds(w, Self::moved).detach();
         cx.on_app_quit(|desk, cx| {
+            desk.keep_place();
             desk.forget_copied(cx);
             desk.write_last();
             desk.close();
@@ -162,6 +168,8 @@ impl Desk {
             copied: None,
             clearing: None,
             stretching: None,
+            place: None,
+            settling: None,
             hover: Default::default(),
             keeper: touch::keeper(),
             touch_ready: false,
@@ -291,6 +299,7 @@ impl Desk {
             }
             desk.conceal(w, cx);
             desk.hidden = true;
+            desk.keep_place();
             system::hide(w);
         });
     }

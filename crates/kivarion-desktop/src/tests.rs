@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui::{
     AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Root;
 use kivarion_core::{Action, IconChoice, Problem, Session};
@@ -2546,4 +2546,118 @@ fn a_card_keeps_its_secrets_files_icon_and_history(cx: &mut TestAppContext) {
     }
     hand_over(&file, "features.kdbx");
     hand_over(&sources[0], "features.kdbx.scan");
+}
+
+#[gpui::test]
+fn the_columns_keep_their_widths_in_any_window(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    cx.simulate_resize(size(px(1120.), px(720.)));
+    bench.desk.update(cx, |d, _| d.resized((325., 379.)));
+    bench.unlock("123", cx);
+    let widths = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(width), px(720.)));
+        cx.run_until_parked();
+        let mut width = |name| {
+            cx.debug_bounds(name)
+                .expect(name)
+                .size
+                .width
+                .as_f32()
+                .round()
+        };
+        let groups = width("column-groups");
+        [groups, width("column-entries"), width("column-detail")]
+    };
+    let check = |cx: &mut VisualTestContext| {
+        for width in [1120., 1632., 2560., 1120.] {
+            let detail = width - 325. - 379.;
+            assert_eq!(widths(width, cx), [325., 379., detail], "in {width}");
+        }
+    };
+    check(cx);
+    // The entry stays in sight in a narrow window, and what was chosen returns.
+    let [groups, entries, detail] = widths(760., cx);
+    assert!(
+        groups >= 170. && entries >= 215. && detail >= 279.,
+        "{detail}"
+    );
+    // Each was rounded.
+    assert!((groups + entries + detail - 760.).abs() < 2.);
+    check(cx);
+    assert_eq!(
+        bench.read(cx, |d| d.settings.values().widths()),
+        (325., 379.)
+    );
+}
+
+#[gpui::test]
+fn details_fill_a_large_window_only_on_request(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.simulate_resize(size(px(2000.), px(720.)));
+    bench.add("First", "secret", cx);
+    let mut measure = |wide: bool| {
+        bench.desk.update_in(cx, |d, w, cx| {
+            d.set_option(w, cx, |values| values.wide = wide);
+        });
+        cx.run_until_parked();
+        let mut width = |name| {
+            cx.debug_bounds(name)
+                .expect(name)
+                .size
+                .width
+                .as_f32()
+                .round()
+        };
+        let column = width("column-detail");
+        let details = width("details");
+        cx.dispatch_action(EditEntry);
+        cx.run_until_parked();
+        let editor = cx
+            .debug_bounds("editor")
+            .unwrap()
+            .size
+            .width
+            .as_f32()
+            .round();
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.settle(w, cx, |_, _, _| {}));
+        cx.run_until_parked();
+        (column, details, editor)
+    };
+    let (column, details, editor) = measure(false);
+    assert!(
+        details < column && editor == details,
+        "{details} of {column}"
+    );
+    let (column, details, editor) = measure(true);
+    assert_eq!((details, editor), (column, column));
+}
+
+#[gpui::test]
+fn the_place_of_the_window_is_kept_once_it_rests(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    let folder = bench.dir.path().join("settings");
+    bench
+        .desk
+        .update(cx, |d, _| d.settings = Settings::at(Some(folder.clone())));
+    let written = || Settings::at(Some(folder.clone())).values().window.clone();
+    let pause = |ms, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    cx.simulate_resize(size(px(900.), px(600.)));
+    pause(300, cx);
+    cx.simulate_resize(size(px(1000.), px(650.)));
+    pause(300, cx);
+    assert_eq!(written(), None);
+    pause(300, cx);
+    let place = written().expect("the place");
+    let bounds = cx.update(|_, cx| crate::place::restored(Some(&place), cx).1);
+    assert_eq!(bounds.get_bounds().size, size(px(1000.), px(650.)));
+
+    // Leaving does not wait.
+    cx.simulate_resize(size(px(1010.), px(650.)));
+    bench.desk.update(cx, |d, _| d.keep_place());
+    assert_ne!(written(), Some(place));
 }

@@ -4,6 +4,7 @@
 use crate::{
     look::{Accent, Appearance, Mode},
     model::Order,
+    place::Place,
 };
 use kivarion_core::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,8 @@ pub struct Values {
     pub accent: Accent,
     pub font_size: u32,
     pub counts: bool,
+    /// Entries take the whole width of the window.
+    pub wide: bool,
     pub order: Order,
     /// Titles from Z, dates from the oldest.
     pub reversed: bool,
@@ -103,6 +106,7 @@ pub struct Values {
     pub remember_keys: bool,
     /// The columns of groups and entries, once resized.
     pub widths: Option<(f32, f32)>,
+    pub window: Option<Place>,
     /// Sends the domain of an entry to icon.horse on request.
     pub site_icons: bool,
     /// Asks the site itself when icon.horse has no icon.
@@ -120,6 +124,7 @@ impl Default for Values {
             accent: Accent::default(),
             font_size: 14,
             counts: true,
+            wide: false,
             order: Order::default(),
             reversed: false,
             keep_running: true,
@@ -135,6 +140,7 @@ impl Default for Values {
             remember_groups: true,
             remember_keys: true,
             widths: None,
+            window: None,
             site_icons: false,
             site_direct: false,
             bonds: vec![],
@@ -173,6 +179,19 @@ impl Values {
     pub fn widths(&self) -> (f32, f32) {
         let (groups, entries) = self.widths.unwrap_or((230., 320.));
         (groups.clamp(170., 420.), entries.clamp(215., 520.))
+    }
+
+    /// How wide the columns may be in a window of this width. What does not
+    /// fit beside the entry is cut in proportion, but stays remembered.
+    pub fn widest(&self, window: f32) -> (f32, f32) {
+        let (groups, entries) = self.widths();
+        let room = window - 280.;
+        if groups + entries <= room {
+            return (420., 520.);
+        }
+        let groups = (groups * room / (groups + entries)).min(room - 215.);
+        let groups = groups.max(170.);
+        (groups, (room - groups).max(215.))
     }
 
     pub fn bond(&self, vault: &Path) -> Bond {

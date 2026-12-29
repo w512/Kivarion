@@ -763,7 +763,13 @@ impl Desk {
         );
         let card = detail.template.as_deref() == Some(CARD_TEMPLATE);
         let (surface, link_color, warning) = (theme.group_box, theme.link, theme.warning);
-        let mut list = v_flex().gap_4().p_6().w_full().max_w(rems(50.));
+        let wide = self.settings.values().wide;
+        let mut list = v_flex()
+            .gap_4()
+            .p_6()
+            .w_full()
+            .when(!wide, |list| list.max_w(rems(50.)))
+            .debug_selector(|| "details".into());
         let subject = browser
             .filter(|b| b.info.editable || b.info.can_convert)
             .map(|b| Rc::new(Subject::entry(detail, &b.groups)));
@@ -995,7 +1001,7 @@ impl Desk {
             .child(list)
     }
 
-    pub fn render_browser(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_browser(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(browser) = &self.browser else {
             return div().into_any_element();
         };
@@ -1174,6 +1180,14 @@ impl Desk {
                 .into_any_element(),
         };
         let widths = self.settings.values().widths();
+        let window = w.viewport_size().width.as_f32();
+        let widest = self.settings.values().widest(window);
+        let column = |name: &'static str, child: AnyElement| {
+            div()
+                .size_full()
+                .debug_selector(move || name.into())
+                .child(child)
+        };
         let desk = cx.entity().downgrade();
         v_flex()
             .size_full()
@@ -1230,16 +1244,18 @@ impl Desk {
                         .child(
                             resizable_panel()
                                 .size(px(widths.0))
-                                .size_range(px(170.)..px(420.))
-                                .child(groups),
+                                .size_range(px(170.)..px(widest.0))
+                                .fixed()
+                                .child(column("column-groups", groups.into_any_element())),
                         )
                         .child(
                             resizable_panel()
                                 .size(px(widths.1))
-                                .size_range(px(215.)..px(520.))
-                                .child(entries),
+                                .size_range(px(215.)..px(widest.1))
+                                .fixed()
+                                .child(column("column-entries", entries.into_any_element())),
                         )
-                        .child(resizable_panel().child(detail)),
+                        .child(resizable_panel().child(column("column-detail", detail))),
                 ),
             )
             .children(self.render_moved(cx))

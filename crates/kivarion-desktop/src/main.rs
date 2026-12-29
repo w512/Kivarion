@@ -17,6 +17,7 @@ mod look;
 mod memory;
 mod model;
 mod options;
+mod place;
 mod quick;
 mod save;
 mod secure;
@@ -220,6 +221,8 @@ fn main() {
         quick::clear_stale();
         bind(cx);
         menus(cx);
+        let settings = settings::Settings::load();
+        let (display_id, bounds) = place::restored(settings.values().window.as_ref(), cx);
         let options = WindowOptions {
             focus: !cfg!(feature = "smoke"),
             titlebar: Some(TitlebarOptions {
@@ -228,8 +231,9 @@ fn main() {
             }),
             app_owns_titlebar_drag: true,
             app_id: Some(APP_ID.into()),
-            window_bounds: Some(WindowBounds::centered(None, size(px(1120.), px(720.)), cx)),
-            window_min_size: Some(size(px(760.), px(460.))),
+            window_bounds: Some(bounds),
+            display_id,
+            window_min_size: Some(size(px(place::LEAST.0), px(place::LEAST.1))),
             ..Default::default()
         };
         let opened = cx.open_window(options, |w, cx| {

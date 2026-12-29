@@ -988,7 +988,8 @@ impl Desk {
                         v_flex()
                             .p_6()
                             .gap_3()
-                            .max_w(rems(50.))
+                            .when(!self.settings.values().wide, |list| list.max_w(rems(50.)))
+                            .debug_selector(|| "editor".into())
                             .child(block().children(own))
                             .child(
                                 section()

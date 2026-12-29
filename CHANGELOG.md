@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The window opens where it was, with the same size, maximized or not.
+- The columns of groups and entries keep their widths when the size of the window changes.
+- **Settings… → Use the full width for entry details** lets an entry fill a large window.
+
 ## 2.0.1
 
 - An error message above the list can be closed.

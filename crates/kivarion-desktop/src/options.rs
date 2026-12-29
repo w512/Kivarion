@@ -299,6 +299,13 @@ impl Desk {
                 |v, on| v.counts = on,
                 cx,
             ))
+            .child(Self::toggle(
+                "wide",
+                "Use the full width for entry details",
+                values.wide,
+                |v, on| v.wide = on,
+                cx,
+            ))
             .children(cfg!(target_os = "macos").then(|| {
                 let toggle = Self::toggle(
                     "keep-running",
