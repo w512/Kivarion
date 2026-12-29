@@ -241,6 +241,19 @@ pub(crate) fn decrypt_kdbx3(
 
     let master_key = calculate_sha256(&[header.master_seed.as_ref(), &transformed_key]);
 
+    // Check the key first: with a wrong one the padding at the end is wrong as well, which would
+    // look like a damaged file.
+    let start_blocks = payload_encrypted
+        .get(..header.stream_start.len().next_multiple_of(16))
+        .ok_or(DatabaseOpenError::UnexpectedEof)?;
+    let start = config
+        .outer_cipher_config
+        .get_cipher(&master_key, header.outer_iv.as_ref())?
+        .decrypt_start(start_blocks)?;
+    if !start.starts_with(&header.stream_start) {
+        return Err(DatabaseKeyError::IncorrectKey.into());
+    }
+
     // Decrypt payload
     let payload = config
         .outer_cipher_config

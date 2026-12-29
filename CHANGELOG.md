@@ -5,6 +5,9 @@
 - The window opens where it was, with the same size, maximized or not.
 - The columns of groups and entries keep their widths when the size of the window changes.
 - **Settings… → Use the full width for entry details** lets an entry fill a large window.
+- A click on the address of a site opens it. A part of it can still be selected with a drag.
+- **Reload…** is offered after any failed write, not only when another program changed the file.
+- A wrong password for a KDBX 3.1 file is no longer reported as a damaged database.
 
 ## 2.0.1
 

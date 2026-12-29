@@ -3,7 +3,10 @@ use std::convert::TryInto;
 use aes::Aes256;
 #[cfg(feature = "save_kdbx4")]
 use cipher::BlockModeEncrypt;
-use cipher::{block_padding::Pkcs7, BlockModeDecrypt};
+use cipher::{
+    block_padding::{NoPadding, Pkcs7},
+    BlockModeDecrypt,
+};
 use hybrid_array::Array as GenericArray;
 use salsa20::{
     cipher::{KeyIvInit, StreamCipher},
@@ -16,6 +19,11 @@ pub(crate) trait Cipher {
     #[cfg(feature = "save_kdbx4")]
     fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CryptographyError>;
     fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError>;
+
+    /// Decrypts whole blocks from the beginning of a longer ciphertext, where no padding is expected.
+    fn decrypt_start(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+        self.decrypt(ciphertext)
+    }
 
     #[cfg(feature = "save_kdbx4")]
     /// The number of bytes expected by the cipher as an initialization vector.
@@ -68,6 +76,14 @@ impl Cipher for AES256Cipher {
         Ok(out)
     }
 
+    fn decrypt_start(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+        let cipher = Aes256CbcDecryptor::new_from_slices(&self.key, &self.iv)?;
+
+        let mut buf = ciphertext.to_vec();
+        cipher.decrypt_padded::<NoPadding>(&mut buf)?;
+        Ok(buf)
+    }
+
     #[cfg(feature = "save_kdbx4")]
     fn iv_size() -> usize {
         16
@@ -111,6 +127,14 @@ impl Cipher for TwofishCipher {
 
         let mut buf = ciphertext.to_vec();
         cipher.decrypt_padded::<twofish::cipher::block_padding::Pkcs7>(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn decrypt_start(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+        let cipher = TwofishCbcDecryptor::new_from_slices(&self.key, &self.iv)?;
+
+        let mut buf = ciphertext.to_vec();
+        cipher.decrypt_padded::<NoPadding>(&mut buf)?;
         Ok(buf)
     }
 

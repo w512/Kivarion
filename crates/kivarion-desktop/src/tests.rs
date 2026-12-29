@@ -2661,3 +2661,79 @@ fn the_place_of_the_window_is_kept_once_it_rests(cx: &mut TestAppContext) {
     bench.desk.update(cx, |d, _| d.keep_place());
     assert_ne!(written(), Some(place));
 }
+
+#[gpui::test]
+fn an_address_opens_with_a_click_and_is_still_selected_by_a_drag(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Mail", cx);
+    bench.type_in("URL", "example.com/login", cx);
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+
+    let whole = "example.com/login";
+    copy_part("value-URL", 60., cx);
+    let copied = clipboard(cx);
+    assert!(
+        !copied.is_empty() && copied.len() < whole.len(),
+        "{copied:?}"
+    );
+    assert!(whole.starts_with(&copied), "{copied:?}");
+    assert_eq!(cx.opened_url(), None);
+
+    // The empty space after it is not a link.
+    let row = cx.debug_bounds("value-URL").unwrap();
+    click(row.top_right() + point(px(-2.), row.size.height / 2.), cx);
+    assert_eq!(cx.opened_url(), None);
+    let address = cx.debug_bounds("address").unwrap().center();
+    click(address, cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.com/login")
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_file_can_be_reloaded_after_a_failed_write(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add("Kept", "pw", cx);
+    bench.session(cx).flush().unwrap();
+    let allow = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(bench.dir.path(), mode).unwrap();
+    };
+    allow(0o500);
+    bench.add("Lost", "pw", cx);
+    _ = bench.session(cx).flush();
+    cx.run_until_parked();
+    bench.desk.update(cx, |d, cx| {
+        let browser = d.browser.as_mut().unwrap();
+        browser.read_status();
+        let problem = browser.status.problem;
+        assert!(problem.is_some() && problem != Some(Problem::Conflict));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // Without the file our changes stay.
+    let aside = file.with_extension("aside");
+    allow(0o700);
+    std::fs::rename(&file, &aside).unwrap();
+    let reload = |cx: &mut VisualTestContext| {
+        click(cx.debug_bounds("reload").unwrap().center(), cx);
+        bench.answer("Discard unsaved changes and reload the file?", 0, cx);
+    };
+    reload(cx);
+    assert_eq!(bench.titles(cx).len(), 2);
+    assert!(bench.read(cx, |d| d.error.is_some()
+        && d.browser.as_ref().unwrap().dirty()));
+    std::fs::rename(&aside, &file).unwrap();
+    reload(cx);
+    assert_eq!(bench.titles(cx), ["Kept"]);
+    assert!(bench.read(cx, |d| d.error.is_none()
+        && !d.browser.as_ref().unwrap().dirty()));
+}

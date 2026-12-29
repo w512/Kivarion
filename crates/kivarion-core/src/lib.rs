@@ -614,6 +614,29 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_password_of_an_old_file_is_not_damage() {
+        let whole: &[u8] = include_bytes!("../../../fixtures/KeePassXC-2.7.12.kdbx");
+        // Fewer rounds: the key is another one anyway.
+        let quick = with_header(3, |kind, field| {
+            if kind == 6 {
+                *field = 1_u64.to_le_bytes().to_vec();
+            }
+        });
+        // By chance the padding is right for one key in 256.
+        for n in 0..20 {
+            let key = DatabaseKey::new().with_password(&n.to_string());
+            assert_eq!(decode(&quick, key).err(), Some(Error::Credentials));
+        }
+        let right = || DatabaseKey::new().with_password("123");
+        assert!(decode(whole, right()).is_ok());
+        // With the right password a file cut short is still called damaged.
+        for cut in [1, 16, 160] {
+            let error = decode(&whole[..whole.len() - cut], right()).err();
+            assert_eq!(error, Some(Error::Corrupt), "{cut}");
+        }
+    }
+
+    #[test]
     fn a_panic_of_the_parser_is_a_damaged_file() {
         let result = contained(|| -> Result<()> { panic!("expected by this test") });
         assert_eq!(result, Err(Error::Corrupt));

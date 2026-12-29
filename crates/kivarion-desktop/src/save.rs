@@ -339,7 +339,7 @@ impl Desk {
                 browser.editor = None;
                 browser.show(None);
                 // The key goes back to that of the file as well.
-                browser.rekeyed = None;
+                let rekeyed = browser.rekeyed.take();
                 desk.covered = true;
                 desk.error = None;
                 let session = browser.session.clone();
@@ -356,6 +356,10 @@ impl Desk {
                             return;
                         };
                         browser.read_status();
+                        if result.is_err() {
+                            // Our changes and the new key are still waiting.
+                            browser.rekeyed = rekeyed;
+                        }
                         if let Err(error) = result.and_then(|_| browser.reload_groups()) {
                             desk.error = Some(model::message(error).into());
                         }
@@ -395,17 +399,18 @@ impl Desk {
                     .text_color(cx.theme().danger)
                     .child(text),
             );
+        let reload = div().debug_selector(|| "reload".into()).child(
+            button("reload", "Reload…").on_click(cx.listener(|d, _, w, cx| d.reload(w, cx))),
+        );
         let row = if conflict {
-            row.child(
-                button("reload", "Reload…").on_click(cx.listener(|d, _, w, cx| d.reload(w, cx))),
-            )
-            .child(
+            row.child(reload).child(
                 button("overwrite", "Overwrite…")
                     .danger()
                     .on_click(cx.listener(|d, _, w, cx| d.overwrite(w, cx))),
             )
         } else {
             row.child(button("retry", "Retry").on_click(cx.listener(|d, _, _, cx| d.retry(cx))))
+                .child(reload)
         };
         Some(
             row.child(

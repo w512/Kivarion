@@ -351,6 +351,28 @@ fn step(key: &str, at: Option<usize>, len: usize) -> Option<usize> {
     }
 }
 
+/// An address that opens with a click. A drag selects a part of it instead,
+/// and the second click of two selects a word.
+fn linked(url: String) -> Stateful<Div> {
+    div()
+        .id("address")
+        .debug_selector(|| "address".into())
+        .min_w_0()
+        .cursor_pointer()
+        .on_click(move |event, _, cx| {
+            let still = match event {
+                ClickEvent::Mouse(click) => {
+                    let way = click.up.position - click.down.position;
+                    way.x.abs() < px(3.) && way.y.abs() < px(3.)
+                }
+                _ => true,
+            };
+            if still && event.click_count() == 1 {
+                cx.open_url(&url);
+            }
+        })
+}
+
 impl Desk {
     pub fn select_group(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         self.settle(w, cx, move |desk, w, cx| {
@@ -901,7 +923,7 @@ impl Desk {
             let show = field.name.clone();
             let note = field.value.as_deref().filter(|_| card);
             let note = note.and_then(|v| card::warning(&field.name, v, card::this_month()));
-            let linked = link.is_some();
+            let address = link.clone();
             let place = usize::from(i >= split);
             let filled = std::mem::replace(&mut blocks[place], div());
             blocks[place] = filled.child(
@@ -942,15 +964,16 @@ impl Desk {
                                                 ),
                                             )
                                         } else {
-                                            value.child(
-                                                Label::new(text)
-                                                    .id(id)
-                                                    .line_height(phi())
-                                                    .when(linked, |text| {
-                                                        text.text_color(link_color)
-                                                    })
-                                                    .selectable(true),
-                                            )
+                                            let text = Label::new(text)
+                                                .id(id)
+                                                .line_height(phi())
+                                                .selectable(true);
+                                            match address {
+                                                Some(url) => value.flex().child(
+                                                    linked(url).child(text.text_color(link_color)),
+                                                ),
+                                                None => value.child(text),
+                                            }
                                         }
                                     }),
                             )
