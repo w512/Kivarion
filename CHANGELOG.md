@@ -7,6 +7,7 @@
 - **Settings… → Use the full width for entry details** lets an entry fill a large window.
 - A click on the address of a site opens it. A part of it can still be selected with a drag.
 - **Reload…** is offered after any failed write, not only when another program changed the file.
+- On Windows and Linux Kivarion can look for new versions every day and tells when there is one. It is off until you turn it on in **Settings… → Updates**, and nothing is downloaded.
 - A wrong password for a KDBX 3.1 file is no longer reported as a damaged database.
 
 ## 2.0.1

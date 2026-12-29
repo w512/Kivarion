@@ -144,6 +144,18 @@ pub fn fetch(domain: &str, source: Source) -> Option<Vec<u8>> {
     }
 }
 
+/// Where this address leads, without going there.
+pub fn redirect(address: &str) -> Option<String> {
+    let request = agent("", DefaultResolver::default()).get(address).config();
+    let request = request
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_global(Some(Duration::from_secs(12)));
+    let answer = request.build().call().ok()?;
+    let to = answer.headers().get("location")?;
+    to.to_str().ok().map(str::to_owned)
+}
+
 type Answer = ureq::http::Response<ureq::Body>;
 
 fn get(agent: &ureq::Agent, address: &str, until: Instant) -> Option<Answer> {

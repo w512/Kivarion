@@ -202,39 +202,41 @@ impl Desk {
         )
     }
 
-    fn render_updates(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let section = v_flex().child(header("Updates"));
-        let button = |id: &'static str, label: &'static str| {
-            let button = Button::new(id).label(label).small();
-            div()
-                .py_1()
-                .child(h_flex().child(button.on_click(cx.listener(
-                    |d, _, _, cx| match &d.updater {
-                        Some(updater) => updater.check(),
-                        None => cx.open_url(update::RELEASES),
-                    },
-                ))))
+    fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let automatic = match &self.updater {
+            Some(updater) => updater.automatic(),
+            None => self.settings.values().check_updates,
         };
-        if let Some(updater) = &self.updater {
-            let toggle = Checkbox::new("updates")
-                .label("Look for new versions every day")
-                .checked(updater.automatic())
-                .on_change(cx.listener(|d, on: &bool, _, cx| {
-                    if let Some(updater) = &d.updater {
-                        updater.set_automatic(*on);
-                    }
-                    cx.notify();
-                }));
-            return Some(
-                section
-                    .child(div().py_1p5().child(toggle))
-                    .child(note("Asks GitHub for the list of versions.", cx))
-                    .child(button("check", "Check Now")),
-            );
-        }
-        // On macOS this is a build without the updater.
-        (!cfg!(target_os = "macos"))
-            .then(|| section.child(button("releases", "Open Releases Page")))
+        let toggle = Checkbox::new("updates")
+            .label("Look for new versions every day")
+            .checked(automatic)
+            .on_change(cx.listener(|d, on: &bool, w, cx| {
+                match &d.updater {
+                    Some(updater) => updater.set_automatic(*on),
+                    None => d.set_check_updates(*on, w, cx),
+                }
+                cx.notify();
+            }));
+        let check = Button::new("check")
+            .label("Check Now")
+            .small()
+            .on_click(cx.listener(|d, _, _, cx| d.check_updates(cx)));
+        let page = self.updater.is_none().then(|| {
+            Button::new("releases")
+                .label("Open Releases Page")
+                .small()
+                .on_click(|_, _, cx| cx.open_url(update::RELEASES))
+        });
+        let text = if self.updater.is_some() {
+            "Asks GitHub for the list of versions."
+        } else {
+            "Asks GitHub for the number of the newest version. Nothing is downloaded."
+        };
+        v_flex()
+            .child(header("Updates"))
+            .child(div().py_1p5().child(toggle))
+            .child(note(text, cx))
+            .child(h_flex().gap_2().py_1().child(check).children(page))
     }
 
     pub fn render_settings(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -410,7 +412,7 @@ impl Desk {
                  which sees the address of your computer.",
                 cx,
             ))
-            .children(self.render_updates(cx))
+            .child(self.render_updates(cx))
             .child(header("Saved data"))
             .child(note(
                 "Kivarion remembers paths of databases and key files on this computer, never \

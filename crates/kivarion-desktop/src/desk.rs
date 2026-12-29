@@ -16,7 +16,7 @@ use crate::{
     start::Fresh,
     system,
     touch::{self, Keeper},
-    update::Updater,
+    update::{self, Updater},
 };
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_component::{
@@ -91,6 +91,9 @@ pub struct Desk {
     pub fetch: site::Fetch,
     pub requests: usize,
     pub updater: Option<Updater>,
+    pub latest: update::Latest,
+    /// Waiting for the number of the newest version.
+    pub looking: bool,
     /// Changes when the columns return to their first widths.
     pub layout: usize,
     /// What came of the last command in the settings window.
@@ -179,6 +182,8 @@ impl Desk {
             fetch: Arc::new(site::fetch),
             requests: 0,
             updater: None,
+            latest: Arc::new(update::latest),
+            looking: false,
             layout: 0,
             outcome: None,
             licenses: None,
@@ -610,7 +615,7 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &ChangeKey, w, cx| d.open_key(w, cx)))
             .on_action(cx.listener(|d, _: &OpenSettings, w, cx| d.open_settings(w, cx)))
             .on_action(cx.listener(|d, _: &ShowLicenses, w, cx| d.show_licenses(w, cx)))
-            .on_action(cx.listener(|d, _: &CheckUpdates, _, _| d.check_updates()))
+            .on_action(cx.listener(|d, _: &CheckUpdates, _, cx| d.check_updates(cx)))
             .on_action(cx.listener(|d, _: &SaveCopy, w, cx| d.choose_copy(None, w, cx)))
             .on_action(cx.listener(|d, _: &SaveEntry, w, cx| {
                 if d.free() {
@@ -637,6 +642,7 @@ impl Render for Desk {
                     .when(!self.covered, |bar| bar.children(self.render_tools(cx)))
                     .child(div().w_3().flex_shrink_0()),
             )
+            .when(!self.covered, |all| all.children(self.render_newer(cx)))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.listen(cx))
             .children(self.render_panel(cx))

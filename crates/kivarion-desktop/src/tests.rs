@@ -1993,6 +1993,88 @@ fn an_update_waits_for_the_last_write_or_is_given_up(cx: &mut TestAppContext) {
     assert_eq!(stored_titles(&file), ["Draft"]);
 }
 
+#[gpui::test]
+fn a_new_version_is_told_about_until_it_is_skipped(cx: &mut TestAppContext) {
+    let (bench, cx) = start("", cx);
+    let asked = Arc::new(Mutex::new(0));
+    let answer = Arc::new(Mutex::new(None));
+    let (count, given) = (asked.clone(), answer.clone());
+    bench.desk.update(cx, |d, _| {
+        d.latest = Arc::new(move || {
+            *count.lock().unwrap() += 1;
+            *given.lock().unwrap()
+        });
+    });
+    let asked = || *asked.lock().unwrap();
+    let pauses = |n, cx: &mut VisualTestContext| {
+        for _ in 0..n {
+            cx.executor().advance_clock(crate::update::PAUSE);
+            cx.run_until_parked();
+        }
+    };
+    let told = |cx: &mut VisualTestContext| bench.read(cx, |d| d.outcome.clone().unwrap());
+    pauses(3, cx);
+    assert_eq!(asked(), 0, "off by default");
+
+    // Without an answer it tries again, silently.
+    let turn = |on, cx: &mut VisualTestContext| {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.set_check_updates(on, w, cx));
+        cx.run_until_parked();
+    };
+    turn(true, cx);
+    pauses(2, cx);
+    assert_eq!(asked(), 3);
+    assert!(bench.read(cx, |d| d.newer().is_none()
+        && d.outcome.is_none()
+        && d.error.is_none()));
+    *answer.lock().unwrap() = Some((999, 0, 1));
+    pauses(3, cx);
+    assert_eq!(asked(), 4, "once a day");
+    let button = cx.debug_bounds("newer-open").unwrap().center();
+    click(button, cx);
+    let page = "https://github.com/w512/Kivarion/releases/latest";
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
+
+    // It is there with an open database as well.
+    bench.unlock("123", cx);
+    let skip = cx.debug_bounds("newer-skip").unwrap().center();
+    click(skip, cx);
+    let ask_again = |cx: &mut VisualTestContext| {
+        bench.desk.update(cx, |d, cx| {
+            _ = d.settings.change(|values| values.checked_ms = 0);
+            d.look_daily(cx);
+        });
+        cx.run_until_parked();
+    };
+    ask_again(cx);
+    assert_eq!(asked(), 5);
+    assert!(cx.debug_bounds("newer").is_none());
+    *answer.lock().unwrap() = Some((999, 0, 2));
+    ask_again(cx);
+    assert!(cx.debug_bounds("newer").is_some());
+    turn(false, cx);
+    ask_again(cx);
+    assert_eq!(asked(), 6);
+    assert!(cx.debug_bounds("newer").is_none());
+
+    // A person always gets an answer.
+    let check = |found, cx: &mut VisualTestContext| {
+        *answer.lock().unwrap() = found;
+        bench.desk.update(cx, |d, cx| d.check_updates(cx));
+        cx.run_until_parked();
+    };
+    check(Some((999, 0, 2)), cx);
+    assert!(told(cx).contains("999.0.2 is available"));
+    assert!(cx.debug_bounds("newer").is_some());
+    check(Some((1, 0, 0)), cx);
+    assert!(told(cx).contains("is the newest version"));
+    assert!(cx.debug_bounds("newer").is_none());
+    check(None, cx);
+    assert!(told(cx).contains("did not answer"));
+}
+
 fn clipboard(cx: &mut VisualTestContext) -> String {
     let item = cx.read_from_clipboard();
     item.and_then(|item| item.text()).unwrap_or_default()

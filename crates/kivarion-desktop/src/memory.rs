@@ -203,7 +203,7 @@ impl Desk {
         self.remember(|values| values.widths = Some(widths));
     }
 
-    fn told(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn told(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.outcome = Some(text.into());
         cx.notify();
     }

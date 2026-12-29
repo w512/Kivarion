@@ -5,6 +5,7 @@ use crate::{
     look::{Accent, Appearance, Mode},
     model::Order,
     place::Place,
+    update::Version,
 };
 use kivarion_core::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,13 @@ pub struct Values {
     pub site_icons: bool,
     /// Asks the site itself when icon.horse has no icon.
     pub site_direct: bool,
+    /// Asks for the newest version every day, where Sparkle does not.
+    pub check_updates: bool,
+    /// When that was answered last.
+    pub checked_ms: i64,
+    pub newest: Option<Version>,
+    /// The person does not want to hear of this one again.
+    pub skipped: Option<Version>,
     bonds: Vec<Bond>,
     /// The database changed last comes first.
     trees: Vec<Tree>,
@@ -143,6 +151,10 @@ impl Default for Values {
             window: None,
             site_icons: false,
             site_direct: false,
+            check_updates: false,
+            checked_ms: 0,
+            newest: None,
+            skipped: None,
             bonds: vec![],
             trees: vec![],
             notices: vec![],
