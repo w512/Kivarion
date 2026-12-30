@@ -1237,6 +1237,16 @@ fn the_notes_follow_their_text_and_the_pointer(cx: &mut TestAppContext) {
     cx.run_until_parked();
     edit(cx);
     assert!((height(cx) - wanted).abs() < 2., "{wanted} {}", height(cx));
+    // Its text begins at the top and takes all of it.
+    let area = bounds(cx);
+    let text = bench.desk.update(cx, |d, cx| {
+        let Some(Text::Area(notes)) = d.editor().unwrap().input("Notes") else {
+            panic!("an area")
+        };
+        notes.read(cx).input_bounds()
+    });
+    let (above, below) = (text.top() - area.top(), area.bottom() - text.bottom());
+    assert!(above < px(16.) && below < px(32.), "{above} {below}");
 
     // A double click gives it back to the text.
     let edge = bounds(cx).bottom_center();

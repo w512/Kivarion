@@ -52,22 +52,36 @@ impl Render for Stretch {
 const ROWS: (usize, usize) = (4, 20);
 /// The least height by hand: a line or two and the edges.
 const LEAST: f32 = 4.5;
+/// A line of a text area, and what its edges take, in rems. Slightly more than
+/// they are, because a line is rounded to whole pixels.
+const LINE: f32 = 1.3;
+const EDGES: f32 = 1.4;
+
+/// Numbers of lines for notes that are at least `height` high, so that the
+/// text can be clicked all over the field.
+fn rows(height: Option<f32>) -> (usize, usize) {
+    let fit = height.map_or(0, |height| ((height - EDGES) / LINE) as usize);
+    (ROWS.0.max(fit), ROWS.1.max(fit))
+}
 
 pub struct Editor {
     pub draft: Draft,
     slots: Vec<Slot>,
     next: usize,
+    /// The height the notes were last given by hand, in rems.
+    notes: Option<f32>,
     /// Tells a late file which draft it was chosen for.
     token: Rc<()>,
     pub generator: Option<Generator>,
 }
 
 impl Editor {
-    pub fn new(draft: Draft, w: &mut Window, cx: &mut Context<Desk>) -> Self {
+    pub fn new(draft: Draft, notes: Option<f32>, w: &mut Window, cx: &mut Context<Desk>) -> Self {
         let mut editor = Self {
             draft,
             slots: vec![],
             next: 0,
+            notes,
             token: Rc::new(()),
             generator: None,
         };
@@ -134,9 +148,10 @@ impl Editor {
                 .map_or("", |f| f.placeholder)
         };
         let (text, typing) = if !secret && (name == "Notes" || value.contains('\n')) {
+            let (least, most) = rows(self.notes.filter(|_| name == "Notes"));
             let area = cx.new(|cx| {
                 TextareaState::new(w, cx)
-                    .auto_grow(ROWS.0, ROWS.1)
+                    .auto_grow(least, most)
                     .default_value(value)
             });
             let typing = cx.subscribe_in(&area, w, move |desk, area, event, w, cx| {
@@ -232,7 +247,7 @@ impl Desk {
             return;
         };
         let height = height.map(|height| rems(height.0.max(LEAST)));
-        if height.is_some() != slot.height.is_some()
+        if (height.is_none() || slot.height.is_none())
             && let Text::Area(area) = &slot.text
         {
             // One line is the least a field asks for; given more, it fills it.
@@ -282,6 +297,8 @@ impl Desk {
             .child(
                 Textarea::new(area)
                     .aria_label(label)
+                    // The library puts it in the middle of a higher field.
+                    .items_start()
                     .when_some(slot.height, |area, height| area.h(height))
                     .when_some(kept, |area, height| area.min_h(rems(height))),
             )
@@ -468,7 +485,7 @@ impl Desk {
     }
 
     fn begin(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
-        let editor = Editor::new(draft, w, cx);
+        let editor = Editor::new(draft, self.settings.values().notes_height(), w, cx);
         if let Some(Text::Line(title)) = editor.input("Title") {
             title.update(cx, |title, cx| title.focus(w, cx));
         }

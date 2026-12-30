@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The text of **Notes** begins at the top when the field opens at the height it was given before.
+- The history says that the date of a version is when it was changed.
+
 ## 2.0.2
 
 - The window opens where it was, with the same size, maximized or not.

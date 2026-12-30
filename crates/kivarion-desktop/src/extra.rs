@@ -725,7 +725,11 @@ impl Desk {
                 .rounded_lg()
                 .when(i == selected, |row| row.bg(active))
                 .when(i != selected, |row| row.hover(|row| row.bg(hover)))
-                .child(div().text_sm().child(date(version.modified_ms)))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Changed {}", date(version.modified_ms))),
+                )
                 .child(
                     div()
                         .text_xs()
