@@ -593,6 +593,70 @@ fn custom_icons_are_shared_checked_and_kept_while_history_uses_them() {
 }
 
 #[test]
+fn deleted_versions_take_their_files_and_icons_with_them() {
+    let (s, root) = create();
+    let id = s
+        .save_entry(None, root.clone(), fields(&[("Title", "0")]))
+        .unwrap();
+    let title = |title: &str| {
+        let changed = fields(&[("Title", title)]);
+        s.save_entry(Some(id.clone()), root.clone(), changed)
+            .unwrap();
+    };
+    s.add_attachment(&id, "a.txt", b"only once".to_vec())
+        .unwrap();
+    let image = IconChoice::Image {
+        data: PNG.to_vec(),
+        name: None,
+    };
+    let icon = s.set_icon(&id, image).unwrap().unwrap();
+    title("1");
+    s.remove_attachment(&id, "a.txt").unwrap();
+    s.set_icon(&id, IconChoice::Standard(1)).unwrap();
+    title("2");
+    let state = |s: &Session| -> Vec<(u32, String)> {
+        let versions = s.history(&id).unwrap();
+        versions.into_iter().map(|v| (v.index, v.title)).collect()
+    };
+    let titles = |s: &Session| -> Vec<String> { state(s).into_iter().map(|v| v.1).collect() };
+    let files = |s: &Session| s.read(|db| Ok(db.num_attachments())).unwrap();
+    assert_eq!(titles(&s), ["1", "1", "1", "0", "0", "0"]);
+    assert_eq!(files(&s), 1);
+
+    assert_eq!(s.delete_versions(&id, Some(6)).err(), Some(Error::NotFound));
+    assert_eq!(state(&s).len(), 6);
+    let modified = s.get_entry(&id).unwrap().row.modified_ms;
+    // The oldest one, then the newest: the order of the rest stays.
+    s.delete_versions(&id, Some(0)).unwrap();
+    assert_eq!(titles(&s), ["1", "1", "1", "0", "0"]);
+    s.delete_versions(&id, Some(4)).unwrap();
+    assert_eq!(titles(&s), ["1", "1", "0", "0"]);
+    // Other versions still use both.
+    assert_eq!(files(&s), 1);
+    assert!(s.custom_icon_data(&icon).is_ok());
+    let (again, _dir) = reopen(&s);
+    assert_eq!(state(&again), state(&s));
+
+    s.delete_versions(&id, None).unwrap();
+    assert_eq!(files(&s), 0);
+    assert_eq!(s.custom_icon_data(&icon).err(), Some(Error::NotFound));
+    let (again, _dir) = reopen(&s);
+    assert!(state(&again).is_empty());
+    assert_eq!(files(&again), 0);
+    let detail = again.get_entry(&id).unwrap();
+    assert_eq!((detail.row.title.as_str(), detail.row.icon), ("2", 1));
+    assert_eq!(detail.row.modified_ms, modified);
+    // Nothing is left to delete, and history begins anew.
+    let revision = s.save_status().unwrap().revision;
+    s.delete_versions(&id, None).unwrap();
+    assert_eq!(s.save_status().unwrap().revision, revision);
+    title("3");
+    assert_eq!(titles(&s), ["2"]);
+    s.relocate(id.clone(), false, Action::Trash).unwrap();
+    assert_eq!(s.delete_versions(&id, None).err(), Some(Error::Invalid));
+}
+
+#[test]
 fn restoring_a_version_whose_icon_is_gone_uses_a_standard_icon() {
     let (s, root) = create();
     let id = s

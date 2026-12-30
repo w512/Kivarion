@@ -773,6 +773,56 @@ fn attachments_of_an_entry_are_added_renamed_exported_and_restored(cx: &mut Test
 }
 
 #[gpui::test]
+fn versions_are_deleted_one_by_one_or_together(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    bench.add("One", "pw", cx);
+    bench.change_entry(&[("Title", "Two")], cx);
+    bench.change_entry(&[("Title", "Three")], cx);
+    bench.change_entry(&[("Title", "Four")], cx);
+    let shown = |cx: &mut VisualTestContext| {
+        bench.read(cx, |d| {
+            let Some(Panel::History {
+                versions, selected, ..
+            }) = &d.browser.as_ref().unwrap().panel
+            else {
+                panic!("the history")
+            };
+            let titles: Vec<_> = versions.iter().map(|v| v.title.clone()).collect();
+            (titles, *selected)
+        })
+    };
+    bench.desk.update_in(cx, |d, w, cx| d.open_history(w, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    assert_eq!(shown(cx).1, 1);
+    let ask = |all: bool, cx: &mut VisualTestContext| {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.ask_delete_versions(all, w, cx));
+    };
+    ask(false, cx);
+    bench.answer("Delete this version?", 1, cx);
+    assert_eq!(shown(cx).0, ["Three", "Two", "One"]);
+    ask(false, cx);
+    bench.answer("Delete this version?", 0, cx);
+    assert_eq!(shown(cx), (vec!["Three".into(), "One".into()], 1));
+    // The last of the list: the one before it is chosen.
+    ask(false, cx);
+    bench.answer("Delete this version?", 0, cx);
+    assert_eq!(shown(cx), (vec!["Three".into()], 0));
+    ask(true, cx);
+    bench.answer("Delete all versions?", 0, cx);
+    assert!(shown(cx).0.is_empty());
+    // Nothing is left to ask about.
+    ask(true, cx);
+    assert!(bench.read(cx, |d| d.prompt.is_none() && d.error.is_none()));
+    assert_eq!(bench.titles(cx), ["Four"]);
+    cx.simulate_keystrokes("escape");
+    assert!(bench.read(cx, |d| d.free()));
+    bench.written(cx);
+}
+
+#[gpui::test]
 fn an_icon_changes_only_the_entry_it_was_chosen_for(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::unlocked("", cx);
     bench.add("First", "pw", cx);

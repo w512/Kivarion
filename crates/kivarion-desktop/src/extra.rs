@@ -462,6 +462,69 @@ impl Desk {
         );
     }
 
+    /// Deletes the version that is chosen, or all of them.
+    pub fn ask_delete_versions(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.browser.as_ref().and_then(|b| b.panel.as_ref());
+        let Some(Panel::History {
+            entry,
+            versions,
+            selected,
+            ..
+        }) = panel
+        else {
+            return;
+        };
+        let Some(version) = versions.get(*selected) else {
+            return;
+        };
+        let (id, at) = (entry.clone(), *selected);
+        let index = (!all).then_some(version.index);
+        let (title, what) = if all {
+            let text = "All earlier versions of the entry are deleted".to_owned();
+            ("Delete all versions?", text)
+        } else {
+            let when = date(version.modified_ms);
+            (
+                "Delete this version?",
+                format!("The version of {when} is deleted"),
+            )
+        };
+        let text = format!(
+            "{what}, with the attachments only kept there. The entry itself does not change. \
+             Backups made before still have what is deleted."
+        );
+        self.ask(
+            (title, text),
+            &["Delete", "Cancel"],
+            Some(0),
+            w,
+            cx,
+            move |desk, choice, _, w, cx| {
+                if choice != 0 {
+                    return;
+                }
+                desk.close_panel(w, cx);
+                desk.edit(w, cx, move |desk, w, cx| {
+                    let Some((session, _)) = desk.subject().filter(|(_, shown)| *shown == id)
+                    else {
+                        return;
+                    };
+                    if let Err(error) = session.delete_versions(&id, index) {
+                        return desk.fail(error, cx);
+                    }
+                    // Its row in the list is the same as before.
+                    if let Some(browser) = &mut desk.browser {
+                        browser.read_status();
+                        browser.show(Some(id));
+                    }
+                    // The next one takes its place in the list.
+                    desk.open_history(w, cx);
+                    desk.pick_version(at, cx);
+                });
+            },
+        );
+    }
+
     pub fn open_icons(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit(w, cx, |desk, w, cx| {
             if desk.subject().is_some() {
@@ -870,9 +933,20 @@ impl Desk {
                 "Each version is compared with the current entry. Protected values are never shown.",
                 self.render_versions(versions, *selected, cx),
                 (editable && !versions.is_empty()).then(|| {
-                    Button::new("restore")
-                        .label("Restore This Version…")
-                        .on_click(cx.listener(|d, _, w, cx| d.ask_restore(w, cx)))
+                    let delete = |id: &'static str, label: &'static str, all: bool| {
+                        Button::new(id).label(label).on_click(
+                            cx.listener(move |d, _, w, cx| d.ask_delete_versions(all, w, cx)),
+                        )
+                    };
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("restore")
+                                .label("Restore This Version…")
+                                .on_click(cx.listener(|d, _, w, cx| d.ask_restore(w, cx))),
+                        )
+                        .child(delete("delete-version", "Delete…", false))
+                        .child(delete("delete-versions", "Delete All…", true))
                         .into_any_element()
                 }),
             ),

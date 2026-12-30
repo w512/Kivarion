@@ -48,7 +48,7 @@ pub struct Change {
 }
 
 pub struct Version {
-    /// Position in the file's history, oldest first; pass it to restore.
+    /// Position in the file's history, oldest first; pass it to restore or delete.
     pub index: u32,
     pub modified_ms: Option<i64>,
     pub title: String,
@@ -597,6 +597,37 @@ impl Session {
             if let Some(mut entry) = db.entry_mut(id) {
                 entry.times.last_modification = Some(Times::now());
             }
+            prune_icons(db, dropped);
+            Ok(((), true))
+        })
+    }
+
+    /// Removes one history version, or all of them without an index, with the
+    /// attachments and icons only they used. The entry itself stays as it is,
+    /// its modification date too.
+    pub fn delete_versions(&self, entry_id: &str, index: Option<u32>) -> Result<()> {
+        self.change(|db| {
+            let id = live(db, entry_id)?;
+            let versions = db
+                .entry(id)
+                .and_then(|e| e.history.as_ref().map(|h| h.get_entries().clone()))
+                .unwrap_or_default();
+            if index.is_some_and(|index| index as usize >= versions.len()) {
+                return Err(Error::NotFound);
+            }
+            if versions.is_empty() {
+                return Ok(((), false));
+            }
+            let (mut history, mut dropped) = (History::default(), vec![]);
+            // The newest first: each one added goes before the others.
+            for (i, version) in versions.into_iter().enumerate().rev() {
+                if index.is_none_or(|index| index as usize == i) {
+                    dropped.extend(custom_icon(&version));
+                } else {
+                    history.add_entry(version);
+                }
+            }
+            db.replace_history(id, history);
             prune_icons(db, dropped);
             Ok(((), true))
         })

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **History…** can delete one earlier version of an entry or all of them.
 - The text of **Notes** begins at the top when the field opens at the height it was given before.
 - The history says that the date of a version is when it was changed.
 
