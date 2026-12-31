@@ -2,6 +2,7 @@
 //! written to the file goes to an encrypted copy, and a notice tells so.
 use crate::{
     desk::Desk,
+    draft::Draft,
     extra::date,
     model,
     settings::{self, Notice},
@@ -56,11 +57,14 @@ type Lost = (Option<String>, Option<PathBuf>);
 pub struct Locking {
     session: Arc<Session>,
     lost: Mutex<Option<Lost>>,
+    /// What was being typed, then the same encrypted.
+    draft: Mutex<Option<Draft>>,
+    sealed: Mutex<Option<Vec<u8>>>,
 }
 
 impl Locking {
     fn lost(&self) -> MutexGuard<'_, Option<Lost>> {
-        self.lost.lock().unwrap_or_else(|e| e.into_inner())
+        held(&self.lost)
     }
 
     /// The end of the app may come while the lock is still at work. Whoever is
@@ -69,9 +73,16 @@ impl Locking {
         let mut lost = self.lost();
         if !self.session.closed() {
             *lost = rescue(&self.session, name, folder);
+            let parcel = held(&self.draft).take().and_then(Draft::pack);
+            let sealed = parcel.and_then(|parcel| self.session.seal(parcel).ok());
+            *held(&self.sealed) = sealed;
             self.session.lock();
         }
     }
+}
+
+fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Waits for the queue. What it cannot write goes to an encrypted copy.
@@ -207,18 +218,22 @@ impl Desk {
         };
         self.prompt = None;
         self.error = None;
-        let drafted = browser.editor.take().is_some_and(|e| e.draft.changed());
+        let draft = browser.editor.take().map(|editor| editor.draft);
+        let draft = draft.filter(Draft::changed);
+        let drafted = draft.is_some();
         browser.read_status();
         let session = browser.session.clone();
         let rekeyed = browser.rekeyed.take();
-        if !browser.dirty() {
+        if !browser.dirty() && !drafted {
             session.lock();
-            return self.locked(drafted, w, cx);
+            return self.locked(None, w, cx);
         }
         drop(browser);
         let locking = Arc::new(Locking {
             session,
             lost: Mutex::default(),
+            draft: Mutex::new(draft),
+            sealed: Mutex::default(),
         });
         self.locking = Some(locking.clone());
         self.covered = true;
@@ -245,7 +260,8 @@ impl Desk {
                 if let Some(lost) = lost {
                     desk.tell_lost(&reason, lost);
                 }
-                desk.locked(drafted, w, cx);
+                let sealed = held(&locking.sealed).take();
+                desk.locked(drafted.then_some(sealed), w, cx);
             });
         })
         .detach();
@@ -278,6 +294,8 @@ impl Desk {
         let lost = if let Some(browser) = &self.browser {
             rescue(&browser.session, &name, folder)
         } else if let Some(locking) = &self.locking {
+            // Nobody will unlock it, so there is no need to encrypt it.
+            held(&locking.draft).take();
             locking.finish(&name, folder);
             locking.lost().take()
         } else {
@@ -288,13 +306,19 @@ impl Desk {
         }
     }
 
-    fn locked(&mut self, drafted: bool, w: &mut Window, cx: &mut Context<Self>) {
+    /// `draft` is what became of the entry that was being edited, if any.
+    fn locked(&mut self, draft: Option<Option<Vec<u8>>>, w: &mut Window, cx: &mut Context<Self>) {
         let file = self.file.take();
         self.select(file, w, cx);
-        if drafted {
-            self.error = Some(
-                "The database was locked. Entry changes not saved by then were dropped.".into(),
-            );
+        if let Some(sealed) = draft {
+            let kept = sealed.is_some_and(|sealed| self.keep_draft(sealed));
+            let text = if kept {
+                "The database was locked while you were editing an entry. Your changes are kept, \
+                 encrypted, until you unlock it or quit Kivarion."
+            } else {
+                "The database was locked. Entry changes not saved by then were dropped."
+            };
+            self.error = Some(text.into());
         }
     }
 

@@ -3,6 +3,7 @@ mod autosave;
 mod editing;
 mod entries;
 pub mod generator;
+mod parcel;
 pub mod policy;
 pub use autosave::{KeyChange, Problem, Restore, SaveState, SaveStatus, millis};
 pub use editing::Action;
@@ -19,6 +20,7 @@ use keepass::{
     error::{CryptographyError, DatabaseOpenError, DatabaseVersionParseError},
 };
 pub use kivarion_storage as storage;
+pub use parcel::Parcel;
 use std::{
     path::Path,
     sync::{Arc, Condvar, Mutex},

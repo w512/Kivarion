@@ -1,14 +1,18 @@
 //! An entry being created or edited. Nothing here reaches the database until
 //! the whole draft is saved as one change.
 use crate::{card, model::natural};
-use kivarion_core::{Attachment, CARD_TEMPLATE, Detail, EntryChanges};
+use kivarion_core::{Attachment, CARD_TEMPLATE, Detail, EntryChanges, Parcel};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zeroize::{Zeroize as _, Zeroizing};
 
 pub const STANDARD: [&str; 5] = ["Title", "UserName", "Password", "URL", "Notes"];
 
+#[derive(Serialize, Deserialize)]
 pub struct Draft {
     pub id: Option<String>,
+    /// When the entry was last changed before this draft.
+    pub modified_ms: Option<i64>,
     pub parent: String,
     /// `credit-card:v1` for a card. Sent for a new entry only.
     pub template: Option<String>,
@@ -26,9 +30,25 @@ pub struct Draft {
     renamed: BTreeMap<String, String>,
     attachments: Vec<String>,
     detached: BTreeSet<String>,
+    /// Packed beside the rest.
+    #[serde(skip)]
     attached: Vec<(String, Zeroizing<Vec<u8>>)>,
     /// Files still being read.
+    #[serde(skip)]
     pub reading: usize,
+}
+
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0 += data.len();
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Drop for Draft {
@@ -44,6 +64,7 @@ impl Draft {
         let secrets = BTreeSet::from(["Password".to_owned()]);
         Self {
             id: None,
+            modified_ms: None,
             parent,
             template: card.then(|| CARD_TEMPLATE.to_owned()),
             original: BTreeMap::new(),
@@ -67,6 +88,7 @@ impl Draft {
     pub fn edit(entry: &Detail, reveal: impl Fn(&str) -> Option<String>) -> Self {
         let mut draft = Self::new(entry.row.group_id.clone(), false);
         draft.id = Some(entry.row.id.clone());
+        draft.modified_ms = entry.modified_ms;
         draft.template = entry.template.clone();
         draft
             .original
@@ -102,6 +124,48 @@ impl Draft {
             .map(|a: &Attachment| a.name.clone())
             .collect();
         draft
+    }
+
+    /// For the time of a lock. A file that is still being read is left out.
+    pub fn pack(mut self) -> Option<Parcel> {
+        let attached = std::mem::take(&mut self.attached);
+        let (names, files): (Vec<_>, Vec<_>) = attached.into_iter().unzip();
+        let packed = (&self, names);
+        // The size first: a buffer that grows leaves copies of secrets behind.
+        let mut size = Counter(0);
+        serde_json::to_writer(&mut size, &packed).ok()?;
+        let mut text = Zeroizing::new(Vec::with_capacity(size.0));
+        serde_json::to_writer(&mut *text, &packed).ok()?;
+        Some(Parcel { text, files })
+    }
+
+    pub fn unpack(parcel: Parcel) -> Option<Self> {
+        let (mut draft, names): (Self, Vec<String>) = serde_json::from_slice(&parcel.text).ok()?;
+        if names.len() != parcel.files.len() {
+            return None;
+        }
+        draft.attached = names.into_iter().zip(parcel.files).collect();
+        Some(draft)
+    }
+
+    /// Its entry is gone: all that is known of it makes a new one.
+    pub fn become_new(&mut self) {
+        (self.id, self.modified_ms) = (None, None);
+        for value in self.original.values_mut() {
+            value.zeroize();
+        }
+        self.original.clear();
+        self.baseline.clear();
+        self.existing.clear();
+        self.removed.clear();
+        self.renamed.clear();
+        self.attachments.clear();
+        self.detached.clear();
+        self.template = self.template.take().filter(|t| t == CARD_TEMPLATE);
+        let fields = &self.fields;
+        for names in [&mut self.masked, &mut self.protected] {
+            names.retain(|name| name == "Password" || fields.contains_key(name));
+        }
     }
 
     pub fn is_card(&self) -> bool {
@@ -397,6 +461,44 @@ mod tests {
             template: None,
             modified_ms: None,
         }
+    }
+
+    #[test]
+    fn a_packed_draft_is_the_same_draft() {
+        let given = [("Password", None), ("PIN", None), ("Old", Some("v"))];
+        let mut draft = Draft::edit(&entry(&given), |name| {
+            (name == "PIN").then(|| "0042".into())
+        });
+        draft.set("Notes", "two\nlines \u{1} 🔑".into());
+        assert!(draft.add_field("Code", true) && draft.rename_field("Old", "New"));
+        draft.set("Code", "00".into());
+        draft.attach("a.bin", vec![0, 255].into());
+        draft.reading = 1;
+        let changes = |draft: &Draft| {
+            let c = draft.changes();
+            let files: Vec<_> = c
+                .attached
+                .iter()
+                .map(|(n, d)| (n.clone(), d.to_vec()))
+                .collect();
+            (c.fields, c.renamed, c.protection, files)
+        };
+        let before = changes(&draft);
+        let mut again = Draft::unpack(draft.pack().unwrap()).unwrap();
+        assert!(changes(&again) == before && again.changed() && again.reading == 0);
+        assert!(again.is_kept("Password") && again.is_untouched("PIN"));
+
+        // Without its entry everything known is new, and nothing is left out
+        // in silence as "unchanged".
+        again.become_new();
+        let new = again.changes();
+        assert!(again.id.is_none() && new.renamed.is_empty());
+        assert_eq!(
+            (new.fields["PIN"].as_str(), new.fields["New"].as_str()),
+            ("0042", "v")
+        );
+        assert!(new.protection["PIN"] && new.protection["Code"] && !new.protection["New"]);
+        assert!(!again.is_kept("Password") && again.is_protected("Password"));
     }
 
     #[test]

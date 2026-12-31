@@ -59,6 +59,8 @@ pub struct Desk {
     _cover: Option<system::Cover>,
     /// Being written by an automatic lock, already out of the window.
     pub locking: Option<Arc<crate::guard::Locking>>,
+    /// Drafts of locked databases, encrypted.
+    pub kept: Vec<crate::kept::Kept>,
     pub activity: Activity,
     pub settings: Settings,
     /// The settings window is open.
@@ -160,6 +162,7 @@ impl Desk {
             hidden: false,
             _cover: system::cover(w),
             locking: None,
+            kept: vec![],
             activity: Activity::now(),
             settings,
             options: false,
@@ -285,9 +288,11 @@ impl Desk {
     }
 
     pub fn request_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.leave("Quit and Discard", w, cx, |desk, w, cx| {
-            desk.lock(w, cx);
-            cx.quit();
+        self.ask_kept("Quit and Lose", w, cx, |desk, w, cx| {
+            desk.leave("Quit and Discard", w, cx, |desk, w, cx| {
+                desk.lock(w, cx);
+                cx.quit();
+            });
         });
     }
 
@@ -429,7 +434,12 @@ impl Desk {
         self.conceal(w, cx);
         let work = cx.background_spawn({
             let (session, file) = (session.clone(), file.clone());
-            async move { model::open(&session, &file, password, key) }
+            let kept = self.kept_draft();
+            async move {
+                let opened = model::open(&session, &file, password, key)?;
+                let found = crate::kept::open(&session, kept);
+                Ok::<_, kivarion_core::Error>((opened, found))
+            }
         });
         cx.spawn_in(w, async move |desk, cx| {
             let result = work.await;
@@ -444,7 +454,7 @@ impl Desk {
                 }
                 desk.opening = None;
                 match result {
-                    Ok(mut opened) => {
+                    Ok((mut opened, found)) => {
                         desk.renew(w, cx);
                         let key = desk.key.take();
                         desk.keys = key.clone().into_iter().collect();
@@ -460,6 +470,7 @@ impl Desk {
                         if let Some(password) = keep {
                             desk.save_touch(file, password, w, cx);
                         }
+                        desk.resume(found, w, cx);
                     }
                     Err(error) => {
                         session.lock();

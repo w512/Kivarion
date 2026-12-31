@@ -132,7 +132,7 @@ impl Desk {
         .detach();
     }
 
-    fn tell(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn tell(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(text.into());
         cx.notify();
     }

@@ -390,7 +390,7 @@ impl Desk {
     }
 
     /// Asks once per file before the first change to a KDBX 4.0 database.
-    fn allow_editing(&mut self, w: &mut Window, cx: &mut Context<Self>, then: Then) {
+    pub fn allow_editing(&mut self, w: &mut Window, cx: &mut Context<Self>, then: Then) {
         let Some(browser) = &self.browser else { return };
         if !browser.info.can_convert {
             if browser.info.editable {
@@ -484,7 +484,7 @@ impl Desk {
         });
     }
 
-    fn begin(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn begin(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         let editor = Editor::new(draft, self.settings.values().notes_height(), w, cx);
         if let Some(Text::Line(title)) = editor.input("Title") {
             title.update(cx, |title, cx| title.focus(w, cx));

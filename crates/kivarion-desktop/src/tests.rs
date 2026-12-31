@@ -395,6 +395,144 @@ fn a_draft_is_kept_saved_or_discarded_by_choice(cx: &mut TestAppContext) {
     assert_eq!(stored_titles(&file), ["Kept"]);
 }
 
+#[gpui::test]
+fn a_draft_outlasts_an_automatic_lock(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add_group("Work", cx);
+    let group = bench.read(cx, |d| d.browser.as_ref().unwrap().group.clone().unwrap());
+    let auto_lock = |cx: &mut VisualTestContext| {
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.auto_lock("Locked.", w, cx));
+        cx.run_until_parked();
+        assert!(bench.read(cx, |d| d.browser.is_none() && d.locking.is_none()));
+    };
+    cx.dispatch_action(NewEntry);
+    cx.run_until_parked();
+    bench.type_in("Title", "Unfinished", cx);
+    bench.type_in("Password", "hunter2", cx);
+    bench.desk.update(cx, |d, _| {
+        let draft = &mut d.editor().unwrap().draft;
+        draft.attach("a.txt", b"file".to_vec().into());
+    });
+    auto_lock(cx);
+    let told = |d: &Desk| d.error.clone().unwrap_or_default().to_string();
+    assert!(bench.read(cx, told).contains("Your changes are kept"));
+    // Nothing of it is in the file or readable in memory.
+    assert!(stored_titles(&file).is_empty());
+    bench.read(cx, |d| {
+        let sealed = d.kept_draft().unwrap();
+        for secret in ["hunter2", "Unfinished"] {
+            assert!(!sealed.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    });
+
+    // It waits for the right password, and quitting asks first.
+    bench.unlock("wrong", cx);
+    assert!(bench.read(cx, |d| d.browser.is_none() && d.kept.len() == 1));
+    cx.dispatch_action(crate::Quit);
+    cx.run_until_parked();
+    bench.answer("Lose unsaved entry changes?", 1, cx);
+    assert!(bench.read(cx, |d| d.kept.len() == 1));
+
+    bench.unlock("123", cx);
+    bench.read(cx, |d| {
+        let editor = d.browser.as_ref().unwrap().editor.as_ref().unwrap();
+        assert_eq!(editor.draft.value("Title"), Some("Unfinished"));
+        assert_eq!(editor.draft.value("Password"), Some("hunter2"));
+        assert!(d.kept.is_empty() && d.error.is_none());
+    });
+    bench.type_in("Notes", "goes on", cx);
+    // Twice is no different.
+    auto_lock(cx);
+    bench.unlock("123", cx);
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    bench.written(cx);
+    bench.read(cx, |d| {
+        let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+        assert_eq!(
+            (&detail.row.group_id, detail.notes.as_str()),
+            (&group, "goes on")
+        );
+        assert_eq!((detail.history_count, detail.attachments.len()), (0, 1));
+    });
+    assert_eq!(stored(&file), [("Unfinished".into(), "hunter2".into())]);
+
+    // An editor without changes leaves nothing behind.
+    cx.dispatch_action(EditEntry);
+    cx.run_until_parked();
+    auto_lock(cx);
+    assert!(bench.read(cx, |d| d.kept.is_empty() && d.error.is_none()));
+}
+
+#[gpui::test]
+fn a_kept_draft_meets_a_changed_or_deleted_entry(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::unlocked("", cx);
+    let file = bench.dir.path().join("Example.kdbx");
+    bench.add("Mail", "first", cx);
+    let id = bench.read(cx, |d| d.browser.as_ref().unwrap().entry.clone().unwrap());
+    let lock_while_editing = |notes: &str, cx: &mut VisualTestContext| {
+        cx.dispatch_action(EditEntry);
+        cx.run_until_parked();
+        bench.type_in("Notes", notes, cx);
+        bench
+            .desk
+            .update_in(cx, |d, w, cx| d.auto_lock("Locked.", w, cx));
+        cx.run_until_parked();
+    };
+    let elsewhere = |change: &dyn Fn(&Session, &str)| {
+        let other = Session::default();
+        other.open_vault(&file, Some("123".into()), None).unwrap();
+        let root = other.list_groups().unwrap()[0].id.clone();
+        change(&other, &root);
+        other.flush().unwrap();
+        other.lock();
+    };
+    let told = |d: &Desk| d.error.clone().unwrap_or_default().to_string();
+
+    lock_while_editing("mine", cx);
+    // The dates of a file are in whole seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+    elsewhere(&|other, root| {
+        let fields = [("Password".to_owned(), "theirs".to_owned())].into();
+        other
+            .save_entry(Some(id.clone()), root.into(), fields)
+            .unwrap();
+    });
+    bench.unlock("123", cx);
+    assert!(bench.read(cx, told).contains("changed elsewhere"));
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    bench.written(cx);
+    // Both changes are there.
+    assert_eq!(stored(&file), [("Mail".into(), "theirs".into())]);
+    bench.read(cx, |d| {
+        let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+        assert_eq!(
+            (detail.row.id.as_str(), detail.notes.as_str()),
+            (id.as_str(), "mine")
+        );
+    });
+
+    lock_while_editing("more ", cx);
+    elsewhere(&|other, _| {
+        let trash = kivarion_core::Action::Trash;
+        other.relocate(id.clone(), false, trash).unwrap();
+    });
+    bench.unlock("123", cx);
+    assert!(bench.read(cx, told).contains("was deleted"));
+    cx.dispatch_action(SaveEntry);
+    cx.run_until_parked();
+    bench.written(cx);
+    assert_eq!(stored(&file), [("Mail".into(), "theirs".into())]);
+    bench.read(cx, |d| {
+        let detail = d.browser.as_ref().unwrap().detail.as_ref().unwrap();
+        assert!(detail.row.id != id && detail.notes.contains("more "));
+    });
+}
+
 fn stored_titles(path: &std::path::Path) -> Vec<String> {
     let session = Session::default();
     session.open_vault(path, Some("123".into()), None).unwrap();

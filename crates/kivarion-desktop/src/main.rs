@@ -11,6 +11,7 @@ mod extra;
 mod generate;
 mod guard;
 mod image;
+mod kept;
 mod legacy;
 mod licenses;
 mod look;

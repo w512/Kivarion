@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An entry that is being edited when the database locks by itself is no longer lost. Its changes are kept encrypted in memory and are back in the editor after the unlock. Kivarion asks before it quits with such changes.
+
 ## 2.0.3
 
 - **History…** can delete one earlier version of an entry or all of them.

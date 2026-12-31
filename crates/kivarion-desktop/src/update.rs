@@ -233,9 +233,11 @@ impl Desk {
             );
             return cx.notify();
         }
-        self.leave("Update and Discard", w, cx, |desk, w, cx| {
-            desk.lock(w, cx);
-            install.go_on();
+        self.ask_kept("Update and Lose", w, cx, |desk, w, cx| {
+            desk.leave("Update and Discard", w, cx, |desk, w, cx| {
+                desk.lock(w, cx);
+                install.go_on();
+            });
         });
     }
 
