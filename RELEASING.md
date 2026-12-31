@@ -13,9 +13,9 @@ The macOS app is built, signed and notarized on a Mac. GitHub Actions builds the
 
 Run **Actions → Packages → Run workflow** on master before tagging. It builds the packages, installs them over 1.8.1, starts the app and uninstalls it. Nothing is published. Try the files from the workflow on real systems:
 
-- `Kivarion-2.0.2-x64-setup.exe`, not signed
-- `Kivarion-2.0.2_amd64.deb`
-- `Kivarion-2.0.2-x86_64.AppImage`
+- `Kivarion-2.0.3-x64-setup.exe`, not signed
+- `Kivarion-2.0.3_amd64.deb`
+- `Kivarion-2.0.3-x86_64.AppImage`
 
 The scripts are `scripts/package-windows.ps1` and `scripts/package-linux.sh`.
 
@@ -50,8 +50,8 @@ The script sends the app to Apple, attaches its ticket, then does the same with 
 
 The three files are in `target/release-<version>-<build>/assets`:
 
-- `Kivarion-2.0.2-universal.dmg`
-- `Kivarion-2.0.2-universal.dmg.sha256`
+- `Kivarion-2.0.3-universal.dmg`
+- `Kivarion-2.0.3-universal.dmg.sha256`
 - `appcast.xml`
 
 Test this image on a clean Mac before publishing. Any change to the code needs a new build number, a new image and a new feed.
@@ -61,8 +61,8 @@ Test this image on a clean Mac before publishing. Any change to the code needs a
 Push the reviewed commit to master, then tag it:
 
 ```sh
-git tag -a v2.0.2 -m "Kivarion 2.0.2"
-git push origin refs/tags/v2.0.2
+git tag -a v2.0.3 -m "Kivarion 2.0.3"
+git push origin refs/tags/v2.0.3
 ```
 
 The workflow builds the packages again, checks that the tag matches the version and creates a draft with the three packages and `SHA256SUMS.txt`. It never changes a published release. Attach the three macOS files to the draft, nothing else from `target/`.

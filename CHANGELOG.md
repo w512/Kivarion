@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.3
 
 - **History…** can delete one earlier version of an entry or all of them.
 - The text of **Notes** begins at the top when the field opens at the height it was given before.

@@ -1,19 +1,15 @@
-# Kivarion 2.0.2
+# Kivarion 2.0.3
 
-This version remembers its window, tells about new versions on Windows and Linux, and fixes several errors.
+This version lets you delete earlier versions of an entry and fixes the **Notes** field.
 
 ## New
 
-- **Window.** Kivarion opens where you left it, with the same size, maximized or not.
-- **New versions on Windows and Linux.** Turn on **Settings… → Updates → Look for new versions every day**, and Kivarion tells you when there is one. Nothing is downloaded by itself.
-- **Large windows.** **Settings… → Use the full width for entry details** lets an entry fill the window.
-- **Site addresses** open with a click. A part of an address can still be selected with a drag.
+- **History.** **Delete…** removes one earlier version of an entry, and **Delete All…** removes all of them, with the attachments only kept there. Backups made before still have them.
 
 ## Fixed
 
-- The columns of groups and entries keep their widths when the window changes its size.
-- A wrong password for a KDBX 3.1 file is no longer reported as a damaged database.
-- **Reload…** is offered after any failed write, not only when another program changed the file.
+- The text of **Notes** begins at the top. It was in the middle when a new entry opened with a higher field.
+- The history now says that the date of a version is when it was changed.
 
 If you still use 2.0.0 or an earlier version, please update: 2.0.1 fixed security problems.
 
@@ -25,14 +21,14 @@ If you still use 2.0.0 or an earlier version, please update: 2.0.1 fixed securit
 - **On Windows**, a copy installed from the `.msi` file has to be removed first in **Settings → Apps**. The `.exe` installer replaces its own earlier version.
 - **On Linux**, there is no `.rpm` package any more. Use the AppImage.
 
-See the [changelog](https://github.com/w512/Kivarion/blob/v2.0.2/CHANGELOG.md) for all changes.
+See the [changelog](https://github.com/w512/Kivarion/blob/v2.0.3/CHANGELOG.md) for all changes.
 
 ## Install
 
 Quit the previous version first.
 
-- **macOS 13 or later**, Apple Silicon or Intel: open `Kivarion-2.0.2-universal.dmg` and drag Kivarion to Applications. The app and the image are signed and notarized.
-- **Windows 10 or 11**, x64: run `Kivarion-2.0.2-x64-setup.exe`. It installs for the current user, without administrator rights. The installer is not signed, so Windows may show a warning.
-- **Linux**, x86_64 with Vulkan and glibc 2.39 (Ubuntu 24.04, Debian 13 or later): install `Kivarion-2.0.2_amd64.deb`, or make `Kivarion-2.0.2-x86_64.AppImage` executable and run it.
+- **macOS 13 or later**, Apple Silicon or Intel: open `Kivarion-2.0.3-universal.dmg` and drag Kivarion to Applications. The app and the image are signed and notarized.
+- **Windows 10 or 11**, x64: run `Kivarion-2.0.3-x64-setup.exe`. It installs for the current user, without administrator rights. The installer is not signed, so Windows may show a warning.
+- **Linux**, x86_64 with Vulkan and glibc 2.39 (Ubuntu 24.04, Debian 13 or later): install `Kivarion-2.0.3_amd64.deb`, or make `Kivarion-2.0.3-x86_64.AppImage` executable and run it.
 
 `SHA256SUMS.txt` has the checksums of the Windows and Linux files.
