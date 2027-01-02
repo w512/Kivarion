@@ -278,6 +278,27 @@ impl Session {
         })
     }
 
+    /// Opens bytes that someone else has read, only to look at them: the
+    /// session keeps neither the key nor a file, so it cannot write anything.
+    pub fn open_bytes(
+        &self,
+        bytes: &[u8],
+        password: Option<String>,
+        key_file: Option<Vec<u8>>,
+    ) -> Result<Info> {
+        let password = password.map(Zeroizing::new);
+        let key_file = key_file.map(Zeroizing::new);
+        self.open_with(|| {
+            let key = make_key(
+                password.as_deref().map(|p| p.as_str()),
+                key_file.as_deref().map(|k| k.as_slice()),
+            )?;
+            // Not `load`: whether the file may be written does not matter
+            // here, and finding out takes a second key derivation.
+            Ok(Workspace::new(decode(bytes, key)?, None, None))
+        })
+    }
+
     fn open_with(&self, load: impl FnOnce() -> Result<Workspace>) -> Result<Info> {
         {
             let mut state = self.shared.state.lock().map_err(|_| Error::Closed)?;
@@ -675,6 +696,63 @@ mod tests {
             }
         });
         assert_eq!(opened(&lanes), Some(Error::Costly));
+    }
+
+    #[test]
+    fn bytes_open_like_the_file_but_cannot_be_changed() {
+        let password = || Some("123".to_owned());
+        for name in [
+            "TestDatabase.kdbx",
+            "KeePassXC-2.7.12.kdbx",
+            "SwiftLarge.kdbx",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+            let bytes = std::fs::read(fixtures.join(name)).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let (file, memory) = (Session::default(), Session::default());
+            let of_file = file.open_vault(&path, password(), None).unwrap();
+            let info = memory.open_bytes(&bytes, password(), None).unwrap();
+            assert_eq!(
+                (info.groups, info.entries, info.format),
+                (of_file.groups, of_file.entries, of_file.format)
+            );
+            assert!(!info.editable && !info.can_copy && !info.can_convert && !info.autosave);
+
+            let rows = |session: &Session| -> Vec<_> {
+                let rows = session.search("").unwrap();
+                rows.into_iter().map(|r| (r.id, r.title)).collect()
+            };
+            assert!(!rows(&memory).is_empty());
+            assert_eq!(rows(&memory), rows(&file));
+
+            let root = memory.list_groups().unwrap()[0].id.clone();
+            let changed = memory.save_group(None, root, "New".into());
+            assert_eq!(changed.err(), Some(Error::ReadOnly));
+            assert_eq!(memory.enable_editing().err(), Some(Error::ReadOnly));
+            memory.lock();
+            assert_eq!(memory.search("").err(), Some(Error::Closed));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn bytes_that_do_not_open_say_why() {
+        let whole: &[u8] = include_bytes!("../../../fixtures/TestDatabase.kdbx");
+        let open = |bytes: &[u8], password: Option<&str>| {
+            Session::default()
+                .open_bytes(bytes, password.map(str::to_owned), None)
+                .err()
+        };
+        assert_eq!(open(whole, Some("124")), Some(Error::Credentials));
+        assert_eq!(open(whole, None), Some(Error::Credentials));
+        assert_eq!(open(&whole[..40], Some("123")), Some(Error::Corrupt));
+        assert_eq!(open(b"", Some("123")), Some(Error::Corrupt));
+        assert_eq!(
+            open(b"not a database at all", Some("123")),
+            Some(Error::Format)
+        );
     }
 
     #[test]

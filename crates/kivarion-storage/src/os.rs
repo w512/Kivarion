@@ -79,7 +79,7 @@ mod unix {
         let a = CString::new(a.as_os_str().as_bytes())?;
         let b = CString::new(b.as_os_str().as_bytes())?;
         // SAFETY: both are NUL-terminated paths that outlive the call.
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let result = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
         // SAFETY: as above; absolute paths ignore the directory argument.
         #[cfg(target_os = "linux")]
